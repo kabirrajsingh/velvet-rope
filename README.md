@@ -8,7 +8,7 @@ VELVET ROPE is a fast, funny, out-of-the-box daily comedy arcade game built nati
 
 - **Play Live on Reddit:** https://www.reddit.com/r/velvet_bouncer_da_dev
 - **Daily Demo Post:** https://www.reddit.com/r/velvet_bouncer_da_dev/comments/1yc3e8q/velvet_rope_night_3_lounge_404_20261203/
-- **Demo Video (<1 min):** https://youtu.be/RxQTunyI2TU
+- **Demo Video (<1 min):** https://youtu.be/IaCsTxPrZOE
 - **Devvit App:** https://developers.reddit.com/apps/velvet-bouncer-daily
 - **Devpost Submission:** https://devpost.com/software/velvet-rope
 
