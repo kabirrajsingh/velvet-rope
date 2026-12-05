@@ -56,6 +56,7 @@ import type {
   VipRuleId,
 } from '../shared/types';
 import { clubAudio } from './audio';
+import { BrassClipboardClip, VelvetRopeDivider } from './ClubDecor';
 import { GuestAvatar } from './GuestAvatar';
 
 type ViewMode = 'briefing' | 'playing' | 'debrief' | 'archive' | 'host' | 'crash';
@@ -75,6 +76,11 @@ const STAMP_EMOJI: Record<StampKind, string> = {
   busted: '🚨',
   miss: '❌',
 };
+
+function clampPassNumber(raw: string): number {
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isNaN(parsed) ? 42 : Math.max(10, Math.min(99, parsed));
+}
 
 function makeLocalFallback(date: string): InitClubPayload {
   const night = injectLineCrashers(getDailyClubNight(date), SEEDED_CRASHERS);
@@ -158,6 +164,7 @@ export const App = () => {
   const [postedComment, setPostedComment] = useState(false);
   const [subscribed, setSubscribed] = useState(false);
   const [subscribing, setSubscribing] = useState(false);
+  const [debriefTab, setDebriefTab] = useState<'community' | 'leaderboard'>('community');
   const [nextNightIn, setNextNightIn] = useState(() => getTimeUntilNextUTC());
   const [incomingChallenge] = useState<ClubChallengePayload | null>(() => {
     try {
@@ -175,6 +182,10 @@ export const App = () => {
   const finishedRef = useRef(false);
   const stampLockRef = useRef(false);
   const journeyActiveRef = useRef(false);
+  const flyTimerRef = useRef<number | null>(null);
+  const twistTimerRef = useRef<number | null>(null);
+  const shiftSeqRef = useRef(0);
+  const nightSeqRef = useRef(0);
 
   // Host a Club Night (UGC) state
   const [hostName, setHostName] = useState('Club Banana');
@@ -190,48 +201,91 @@ export const App = () => {
   const [crashMustache, setCrashMustache] = useState(false);
   const [crashShirt, setCrashShirt] = useState<ShirtColor>('crimson');
   const [crashItem, setCrashItem] = useState<HeldItem>('banana');
-  const [crashPassNumber, setCrashPassNumber] = useState(42);
+  const [crashPassInput, setCrashPassInput] = useState('42');
+  const crashPassNumber = clampPassNumber(crashPassInput);
   const [crashPassYear, setCrashPassYear] = useState<2025 | 2026>(2026);
   const [crashPassTier, setCrashPassTier] = useState<PassTier>('gold');
   const [crashQuote, setCrashQuote] = useState(BLUFF_PRESETS[0]!);
   const [crashing, setCrashing] = useState(false);
   const [votingRule, setVotingRule] = useState(false);
 
+  const clearShiftTimers = useCallback(() => {
+    if (flyTimerRef.current !== null) {
+      window.clearTimeout(flyTimerRef.current);
+      flyTimerRef.current = null;
+    }
+    if (twistTimerRef.current !== null) {
+      window.clearTimeout(twistTimerRef.current);
+      twistTimerRef.current = null;
+    }
+  }, []);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2600);
   }, []);
+
+  const copyToClipboard = useCallback(
+    async (text: string, successMsg: string, failMsg = 'Copy unavailable in this browser') => {
+      try {
+        if (!navigator.clipboard?.writeText) {
+          showToast(failMsg);
+          return false;
+        }
+        await navigator.clipboard.writeText(text);
+        showToast(successMsg);
+        return true;
+      } catch {
+        showToast(failMsg);
+        return false;
+      }
+    },
+    [showToast]
+  );
 
   const flashTimeDelta = useCallback((badge: string) => {
     setTimeDeltaBadge(badge);
     setTimeout(() => setTimeDeltaBadge((cur) => (cur === badge ? null : cur)), 950);
   }, []);
 
-  const loadNight = useCallback(async (date?: string) => {
-    const qs = date ? `?date=${encodeURIComponent(date)}` : '';
-    setPostedComment(false);
-    try {
-      const res = await fetch(`/api/init${qs}`);
-      if (!res.ok) throw new Error('no api');
-      const data = (await res.json()) as InitClubPayload;
-      setInit(data);
-      setView('briefing');
-    } catch {
-      setInit(makeLocalFallback(date ?? getTodayUTC()));
-      setView('briefing');
-    }
-  }, []);
+  const loadNight = useCallback(
+    async (date?: string) => {
+      clearShiftTimers();
+      finishedRef.current = true;
+      stampLockRef.current = false;
+      shiftSeqRef.current += 1;
+      const seq = ++nightSeqRef.current;
+      const qs = date ? `?date=${encodeURIComponent(date)}` : '';
+      setPostedComment(false);
+      setShiftResult(null);
+      setDebriefTab('community');
+      try {
+        const res = await fetch(`/api/init${qs}`);
+        if (!res.ok) throw new Error('no api');
+        const data = (await res.json()) as InitClubPayload;
+        if (nightSeqRef.current !== seq) return;
+        setInit(data);
+        setView('briefing');
+      } catch {
+        if (nightSeqRef.current !== seq) return;
+        setInit(makeLocalFallback(date ?? getTodayUTC()));
+        setView('briefing');
+      }
+    },
+    [clearShiftTimers]
+  );
 
   useEffect(() => {
     void telemetry.appReady().catch(() => {});
     let active = true;
+    const seq = ++nightSeqRef.current;
     fetch('/api/init')
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error('no api'))))
       .then((data: InitClubPayload) => {
-        if (active) setInit(data);
+        if (active && nightSeqRef.current === seq) setInit(data);
       })
       .catch(() => {
-        if (active) setInit(makeLocalFallback(getTodayUTC()));
+        if (active && nightSeqRef.current === seq) setInit(makeLocalFallback(getTodayUTC()));
       });
     const utcTick = window.setInterval(() => {
       setNextNightIn(getTimeUntilNextUTC());
@@ -239,8 +293,9 @@ export const App = () => {
     return () => {
       active = false;
       window.clearInterval(utcTick);
+      clearShiftTimers();
     };
-  }, []);
+  }, [clearShiftTimers]);
 
   const activeClub: ClubNightDef | null = useMemo(() => {
     if (!init) return null;
@@ -253,8 +308,13 @@ export const App = () => {
       if (finishedRef.current || !init || !activeClub) return;
       finishedRef.current = true;
       stampLockRef.current = false;
+      clearShiftTimers();
+      setFlyingOut(null);
+      setTwistBanner(false);
       clubAudio.playBell();
 
+      const shiftSeq = shiftSeqRef.current;
+      const nightSeq = nightSeqRef.current;
       const localRes = scoreShift(activeClub.guests, finalDecisions);
       setShiftResult(localRes);
       setView('debrief');
@@ -288,6 +348,7 @@ export const App = () => {
         });
         if (!res.ok) return;
         const data = (await res.json()) as SubmitShiftResponse;
+        if (shiftSeqRef.current !== shiftSeq || nightSeqRef.current !== nightSeq) return;
         setShiftResult(data.result);
         setInit((prev) =>
           prev
@@ -304,6 +365,7 @@ export const App = () => {
             : prev
         );
       } catch {
+        if (shiftSeqRef.current !== shiftSeq || nightSeqRef.current !== nightSeq) return;
         setInit((prev) => {
           if (!prev) return prev;
           const better = localRes.score >= prev.progress.bestScore;
@@ -321,16 +383,21 @@ export const App = () => {
         });
       }
     },
-    [activeClub, init]
+    [activeClub, clearShiftTimers, init]
   );
 
   const startShift = useCallback(() => {
+    clearShiftTimers();
+    shiftSeqRef.current += 1;
     finishedRef.current = false;
     stampLockRef.current = false;
+    dragStartRef.current = null;
     decisionsRef.current = [];
     setDecisions([]);
     setGuestIdx(0);
     setTimeLeft(SHIFT_DURATION_SEC);
+    setTimeDeltaBadge(null);
+    setShaking(false);
     setLiveScore(0);
     setStreak(0);
     setFeedback(null);
@@ -338,27 +405,27 @@ export const App = () => {
     setFlyingOut(null);
     setShiftResult(null);
     setDragOffset({ x: 0, y: 0 });
+    setIsDragging(false);
     setView('playing');
 
     journeyActiveRef.current = true;
     void telemetry.startJourney().catch(() => {});
-  }, []);
+  }, [clearShiftTimers]);
 
   // 45-second countdown timer (pauses cleanly during 1.6s Walkie-Talkie Twist callout!)
   useEffect(() => {
     if (view !== 'playing' || twistBanner) return;
     const id = window.setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(id);
-          void finishShift(decisionsRef.current);
-          return 0;
-        }
-        return prev - 1;
-      });
+      setTimeLeft((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [view, twistBanner, finishShift]);
+  }, [view, twistBanner]);
+
+  useEffect(() => {
+    if (view === 'playing' && timeLeft <= 0 && !finishedRef.current) {
+      void finishShift(decisionsRef.current);
+    }
+  }, [view, timeLeft, finishShift]);
 
   const handleDecision = useCallback(
     (choice: Decision) => {
@@ -456,7 +523,12 @@ export const App = () => {
         tone: flyTone,
       });
 
-      window.setTimeout(() => {
+      if (flyTimerRef.current !== null) {
+        window.clearTimeout(flyTimerRef.current);
+      }
+      flyTimerRef.current = window.setTimeout(() => {
+        flyTimerRef.current = null;
+        if (finishedRef.current) return;
         setFlyingOut(null);
         setDragOffset({ x: 0, y: 0 });
         stampLockRef.current = false;
@@ -473,17 +545,39 @@ export const App = () => {
           if (journeyActiveRef.current) {
             void telemetry.progress({ progress: 0.75, action: 'radio_twist' }).catch(() => {});
           }
-          window.setTimeout(() => setTwistBanner(false), 1600);
+          if (twistTimerRef.current !== null) {
+            window.clearTimeout(twistTimerRef.current);
+          }
+          twistTimerRef.current = window.setTimeout(() => {
+            twistTimerRef.current = null;
+            if (finishedRef.current) return;
+            setTwistBanner(false);
+          }, 1600);
         }
       }, 135);
     },
     [activeClub, finishShift, flashTimeDelta, guestIdx, streak, twistBanner, view]
   );
 
-  // Keyboard shortcuts (← Bounce, → Admit, ↑ VIP, ↓/B Take Bribe)
+  // Keyboard shortcuts (Enter/Space on briefing; ← Bounce, → Admit, ↑ VIP, ↓/B Take Bribe while playing)
   useEffect(() => {
+    if (view === 'briefing') {
+      if (!init) return;
+      const onBriefKey = (e: KeyboardEvent) => {
+        if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+        const tag = (e.target as HTMLElement | null)?.tagName?.toUpperCase();
+        if (tag && ['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'A'].includes(tag)) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          startShift();
+        }
+      };
+      window.addEventListener('keydown', onBriefKey);
+      return () => window.removeEventListener('keydown', onBriefKey);
+    }
     if (view !== 'playing') return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
         e.preventDefault();
         handleDecision('bounce');
@@ -500,12 +594,16 @@ export const App = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view, handleDecision]);
+  }, [view, init, handleDecision, startShift]);
 
   // Pointer swipe handlers
   const onCardPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (stampLockRef.current || twistBanner) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if (e.button !== 0 || stampLockRef.current || twistBanner) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture unavailable
+    }
     dragStartRef.current = { x: e.clientX, y: e.clientY };
     setIsDragging(true);
   };
@@ -516,19 +614,26 @@ export const App = () => {
       y: e.clientY - dragStartRef.current.y,
     });
   };
-  const onCardPointerUp = () => {
-    if (!dragStartRef.current) return;
+  const onCardPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const start = dragStartRef.current;
+    if (!start) return;
     dragStartRef.current = null;
     setIsDragging(false);
-    if (dragOffset.y < -65 && Math.abs(dragOffset.y) > Math.abs(dragOffset.x)) {
+    setDragOffset({ x: 0, y: 0 });
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    if (dy < -65 && Math.abs(dy) > Math.abs(dx)) {
       handleDecision('vip');
-    } else if (dragOffset.x > 65) {
+    } else if (dx > 65) {
       handleDecision('admit');
-    } else if (dragOffset.x < -65) {
+    } else if (dx < -65) {
       handleDecision('bounce');
-    } else {
-      setDragOffset({ x: 0, y: 0 });
     }
+  };
+  const onCardPointerCancel = () => {
+    dragStartRef.current = null;
+    setIsDragging(false);
+    setDragOffset({ x: 0, y: 0 });
   };
 
   const buildShiftCard = (): string => {
@@ -571,12 +676,18 @@ export const App = () => {
         setPostedComment(true);
         showToast('Shift report posted to Reddit comments!');
       } else {
-        await navigator.clipboard?.writeText(text);
-        showToast('Copied shift report to clipboard!');
+        await copyToClipboard(
+          text,
+          'Copied shift report to clipboard!',
+          'Could not post or copy shift report'
+        );
       }
     } catch {
-      await navigator.clipboard?.writeText(text);
-      showToast('Copied shift report to clipboard!');
+      await copyToClipboard(
+        text,
+        'Copied shift report to clipboard!',
+        'Could not post or copy shift report'
+      );
     } finally {
       setSharing(false);
     }
@@ -615,8 +726,11 @@ export const App = () => {
       });
       showToast('Challenge sheet opened!');
     } catch {
-      await navigator.clipboard?.writeText(shareText);
-      showToast('Challenge summary copied to clipboard!');
+      await copyToClipboard(
+        shareText,
+        'Challenge summary copied to clipboard!',
+        'Sharing unavailable in this browser'
+      );
     }
   };
 
@@ -630,9 +744,23 @@ export const App = () => {
         setSubscribed(true);
         showToast(`Joined r/${init?.subredditName ?? 'community'} for nightly shifts!`);
       } else {
+        if (init?.subredditName) {
+          try {
+            navigateTo(`https://www.reddit.com/r/${init.subredditName}`);
+          } catch {
+            // ignore outside Reddit
+          }
+        }
         showToast('Join from the subreddit header!');
       }
     } catch {
+      if (init?.subredditName) {
+        try {
+          navigateTo(`https://www.reddit.com/r/${init.subredditName}`);
+        } catch {
+          // ignore outside Reddit
+        }
+      }
       showToast('Join available inside Reddit!');
     } finally {
       setSubscribing(false);
@@ -684,7 +812,7 @@ export const App = () => {
     setCrashMustache(Math.random() < 0.35);
     setCrashShirt(pick(sh));
     setCrashItem(pick(it));
-    setCrashPassNumber(10 + Math.floor(Math.random() * 89));
+    setCrashPassInput(String(10 + Math.floor(Math.random() * 89)));
     setCrashPassYear(Math.random() < 0.35 ? 2025 : 2026);
     setCrashPassTier(pick(tr));
     setCrashQuote(pick(BLUFF_PRESETS));
@@ -692,6 +820,8 @@ export const App = () => {
 
   const handleCrashLine = async () => {
     if (!init || !activeClub || crashing) return;
+    const clampedPass = clampPassNumber(crashPassInput);
+    setCrashPassInput(String(clampedPass));
     setCrashing(true);
     void telemetry.interaction({ action: 'crash_line' }).catch(() => {});
     try {
@@ -705,7 +835,7 @@ export const App = () => {
           mustache: crashMustache,
           shirt: crashShirt,
           item: crashItem,
-          passNumber: crashPassNumber,
+          passNumber: clampedPass,
           passYear: crashPassYear,
           passTier: crashPassTier,
           quote: crashQuote,
@@ -749,7 +879,11 @@ export const App = () => {
           tomorrowDate: init.tomorrowPoll.tomorrowDate,
         }),
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        const err = (await res.json().catch(() => null)) as { message?: string } | null;
+        if (err?.message) showToast(err.message);
+        return;
+      }
       const poll = (await res.json()) as TomorrowPollState;
       setInit((prev) => (prev ? { ...prev, tomorrowPoll: poll } : prev));
       showToast(`Voted ${BAN_RULES[ruleId].shortLabel} for tomorrow!`);
@@ -762,8 +896,9 @@ export const App = () => {
 
   if (!init || !activeClub) {
     return (
-      <div className="w-full h-full flex items-center justify-center bg-[#180914] text-[#f6d58e] text-sm">
-        Unlocking the Velvet Rope...
+      <div className="speakeasy-bg w-full h-full flex flex-col items-center justify-center gap-2 text-[#f5d88e]">
+        <div className="font-marquee text-lg font-black tracking-[0.2em]">VELVET ROPE</div>
+        <div className="font-stamp text-xs text-[#f5d88e]/70 uppercase">Unlocking the door...</div>
       </div>
     );
   }
@@ -785,52 +920,53 @@ export const App = () => {
     incomingChallenge && shiftResult ? shiftResult.score - incomingChallenge.score : 0;
 
   return (
-    <div className="relative w-full h-full flex flex-col bg-gradient-to-b from-[#240b1d] via-[#180914] to-[#0f050c] text-[#fdf6e3] overflow-hidden">
-      {/* Art-Deco Nightclub Header */}
-      <header className="flex items-center justify-between px-3.5 py-2 bg-[#12060f]/95 border-b border-[#d4a853]/35 z-20 gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="font-black tracking-[0.16em] text-sm sm:text-base text-[#f6d58e]">
+    <div className="speakeasy-bg relative w-full h-full flex flex-col text-[#f6ecd7] overflow-hidden">
+      {/* Speakeasy Brass Marquee Header */}
+      <header className="flex items-center justify-between px-3.5 py-2 bg-[#0f050b]/95 border-b border-[#d4a853]/40 z-20 gap-2 shadow-[0_4px_16px_rgba(0,0,0,0.45)]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="font-marquee font-black text-sm sm:text-base text-[#f5d88e] tracking-[0.14em] shrink-0">
             VELVET ROPE
           </span>
-          <span className="hidden sm:inline-block text-xs text-rose-200/80 truncate">
+          <span className="hidden sm:inline-block h-3.5 w-px bg-[#d4a853]/35" />
+          <span className="hidden sm:inline-block text-xs text-[#f6ecd7]/75 italic truncate">
             {activeClub.clubName}
           </span>
         </div>
 
         {view === 'playing' && (
-          <div className="flex items-center gap-1.5 text-xs font-black">
+          <div className="flex items-center gap-1.5 font-stamp text-xs font-black">
             <span
-              className={`px-2.5 py-1 rounded-full border ${
+              className={`px-2.5 py-0.5 rounded-sm border ${
                 timeLeft <= 8
-                  ? 'bg-rose-600 border-rose-300 text-white animate-pulse'
-                  : 'bg-[#d4a853]/15 border-[#d4a853]/50 text-[#f6d58e]'
+                  ? 'bg-[#be123c] border-rose-200 text-white animate-pulse'
+                  : 'bg-[#220a18] border-[#d4a853]/65 text-[#f5d88e]'
               }`}
             >
-              ⏱️ {timeLeft}s
+              {String(timeLeft).padStart(2, '0')}s
             </span>
             {timeDeltaBadge && (
               <span
-                className={`px-2 py-0.5 rounded-full text-[11px] font-black ${
+                className={`px-1.5 py-0.5 rounded-sm text-[10px] font-black ${
                   timeDeltaBadge.startsWith('+')
-                    ? 'bg-emerald-500 text-white'
-                    : 'bg-rose-600 text-white'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-rose-700 text-white'
                 }`}
               >
                 {timeDeltaBadge}
               </span>
             )}
-            <span className="px-2.5 py-1 rounded-full bg-white/10 border border-white/15 text-white">
-              {liveScore} pts
+            <span className="px-2 py-0.5 rounded-sm bg-[#1c0914] border border-[#d4a853]/30 text-[#f6ecd7]">
+              {liveScore}
             </span>
             {streak >= 2 && (
               <span
-                className={`px-2 py-1 rounded-full border ${
+                className={`px-2 py-0.5 rounded-sm border text-[11px] ${
                   feverActive
-                    ? 'bg-gradient-to-r from-amber-400 to-rose-500 border-yellow-200 text-[#180914]'
-                    : 'bg-amber-500/25 border-amber-300/60 text-amber-200'
+                    ? 'bg-gradient-to-r from-amber-300 to-rose-500 border-amber-100 text-[#1a0d14]'
+                    : 'bg-amber-500/20 border-amber-300/65 text-amber-200'
                 }`}
               >
-                {feverActive ? `🔥 FEVER ${currentMult}x` : `🔥 ${streak} (${currentMult}x)`}
+                {feverActive ? `FEVER ${currentMult}x` : `${streak}·${currentMult}x`}
               </span>
             )}
           </div>
@@ -844,19 +980,19 @@ export const App = () => {
                   void telemetry.interaction({ action: 'archive_open' }).catch(() => {});
                   setView('archive');
                 }}
-                className="px-2 py-1 rounded-lg text-xs bg-white/10 hover:bg-white/15 border border-[#d4a853]/30 cursor-pointer"
+                className="font-stamp px-2 py-1 rounded-sm text-[11px] bg-[#1e0a16] hover:bg-[#2c0f20] border border-[#d4a853]/35 text-[#f6ecd7] cursor-pointer"
                 title="Past 7 Nights"
               >
-                📅
+                ARCHIVE
               </button>
               <button
                 onClick={() => {
                   void telemetry.interaction({ action: 'host_open' }).catch(() => {});
                   setView('host');
                 }}
-                className="px-2.5 py-1 rounded-lg text-xs font-bold bg-[#d4a853]/20 hover:bg-[#d4a853]/35 border border-[#d4a853]/50 text-[#f6d58e] cursor-pointer"
+                className="font-stamp px-2.5 py-1 rounded-sm text-[11px] font-bold bg-[#d4a853]/15 hover:bg-[#d4a853]/30 border border-[#d4a853]/55 text-[#f5d88e] cursor-pointer"
               >
-                + Host Night
+                + HOST
               </button>
             </>
           )}
@@ -866,116 +1002,189 @@ export const App = () => {
               clubAudio.muted = next;
               setMuted(next);
             }}
-            className="px-2 py-1 rounded-lg text-xs bg-white/5 hover:bg-white/15 border border-white/10 cursor-pointer"
+            aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+            className="px-2 py-1 rounded-sm text-xs bg-[#1e0a16] hover:bg-[#2c0f20] border border-[#d4a853]/25 cursor-pointer"
           >
             {muted ? '🔇' : '🔊'}
           </button>
         </div>
       </header>
 
-      {/* Tonight's Rules Clipboard Strip (plus live Walkie-Talkie Twist Rule at Guest #11!) */}
-      {(view === 'briefing' || view === 'playing') && (
-        <div className="px-3 py-2 bg-[#2a0f22]/90 border-b border-[#d4a853]/25 flex flex-wrap items-center justify-center gap-2 z-10">
+      {/* Active Shift Rules Rail (shown during live shift only, so Briefing Clipboard stays clean!) */}
+      {view === 'playing' && (
+        <div className="px-3 py-1.5 bg-[#1b0814]/95 border-b border-[#d4a853]/30 flex flex-wrap items-center justify-center gap-1.5 z-10">
           {activeClub.rules.map((r) => (
             <div
               key={r.id}
-              className={`px-3 py-1 rounded-lg text-xs font-extrabold border flex items-center gap-1.5 shadow-sm ${
+              className={`px-2.5 py-1 rounded-sm text-[11px] font-extrabold border-l-2 flex items-center gap-1.5 shadow-sm ${
                 r.kind === 'vip'
-                  ? 'bg-gradient-to-r from-amber-500/25 to-yellow-400/25 border-amber-300 text-amber-200'
+                  ? 'bg-amber-400/20 border-amber-300 text-amber-100'
                   : r.kind === 'ban'
-                    ? 'bg-rose-500/20 border-rose-400/60 text-rose-100'
-                    : 'bg-sky-500/20 border-sky-400/50 text-sky-100'
+                    ? 'bg-rose-950/80 border-rose-400 text-rose-100'
+                    : 'bg-sky-950/75 border-sky-300 text-sky-100'
               }`}
             >
-              <span className="text-sm">{r.icon}</span>
-              <span>{r.shortLabel}</span>
+              <span className="text-xs">{r.icon}</span>
+              <span className="font-stamp tracking-wide">{r.shortLabel}</span>
             </div>
           ))}
           {twistActive && (
-            <div className="px-3 py-1 rounded-lg text-xs font-black border-2 border-fuchsia-300 bg-fuchsia-600/45 text-white flex items-center gap-1.5 shadow-md animate-pulse">
+            <div className="px-2.5 py-1 rounded-sm text-[11px] font-black border-2 border-fuchsia-300 bg-fuchsia-700/60 text-white flex items-center gap-1.5 shadow-md animate-pulse">
               <span>📻</span>
-              <span>{activeClub.twistRule.shortLabel}</span>
+              <span className="font-stamp">{activeClub.twistRule.shortLabel}</span>
             </div>
           )}
         </div>
       )}
 
       {/* MAIN CONTENT */}
-      <main className="relative flex-1 flex flex-col items-center justify-center p-3 overflow-y-auto">
-        {/* VIEW 1: PRE-SHIFT BRIEFING */}
+      <main className="relative flex-1 flex flex-col items-center px-3 pt-6 pb-4 overflow-y-auto">
+        {/* VIEW 1: PRE-SHIFT BOUNCER'S CLIPBOARD (RULES BRIEF BEFORE 45s CLOCK STARTS) */}
         {view === 'briefing' && (
-          <div className="w-full max-w-md rounded-2xl bg-[#fdf6e3] text-[#1e1019] border-2 border-[#d4a853] p-5 shadow-[0_12px_45px_rgba(0,0,0,0.6)] flex flex-col gap-3.5">
+          <div className="paper-stock ink-frame relative w-full max-w-md rounded-sm text-[#1a0d14] px-5 pt-6 pb-4 my-auto flex flex-col gap-3">
+            <BrassClipboardClip />
+
             {incomingChallenge && (
-              <div className="px-3 py-1.5 rounded-xl bg-[#be123c] text-[#fdf6e3] text-xs font-black text-center">
-                ⚔️ Beat u/{incomingChallenge.challenger}: {incomingChallenge.score} pts ({incomingChallenge.accuracy}%)
+              <div className="font-stamp px-3 py-1.5 rounded-sm bg-[#9f1239] border border-[#f5d88e]/70 text-[#f6ecd7] text-[11px] font-bold text-center">
+                CHALLENGE · BEAT u/{incomingChallenge.challenger}: {incomingChallenge.score} PTS (
+                {incomingChallenge.accuracy}%)
               </div>
             )}
 
-            <div className="text-center border-b-2 border-dashed border-[#d4a853]/60 pb-2.5">
-              <div className="text-[11px] font-black uppercase tracking-[0.2em] text-[#9a3412]">
+            {/* Club Dispatch Masthead */}
+            <div className="text-center border-b-2 border-[#2b1620]/20 pb-2.5">
+              <div className="font-stamp text-[10px] font-black uppercase tracking-[0.22em] text-[#8c2d19]">
                 {init.mode === 'custom'
-                  ? 'Custom Club Dispatch'
-                  : `Night #${activeClub.nightNumber} • ${formatDisplayDate(activeClub.date)}`}
+                  ? 'CUSTOM DOOR DISPATCH'
+                  : `NIGHT #${activeClub.nightNumber} · ${formatDisplayDate(activeClub.date)}`}
               </div>
-              <h2 className="text-2xl font-black text-[#180914] mt-0.5">{activeClub.clubName}</h2>
-              <p className="text-xs text-[#5c4352] italic">{activeClub.tagline}</p>
+              <h2 className="font-marquee text-2xl font-black text-[#1a0d14] leading-tight mt-0.5">
+                {activeClub.clubName}
+              </h2>
+              <p className="text-[11px] text-[#5a424f] italic mt-0.5">{activeClub.tagline}</p>
               <div className="mt-1.5 flex items-center justify-center gap-1.5 flex-wrap">
                 {activeClub.votedByCommunity && (
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 border border-emerald-400 text-[10px] font-black text-emerald-900">
-                    🗳️ Rule Voted by r/{init.subredditName ?? 'Community'}!
+                  <span className="font-stamp px-2 py-0.5 rounded-sm bg-emerald-900/10 border border-emerald-700/50 text-[9px] font-black text-emerald-950 uppercase">
+                    VOTED BY r/{init.subredditName ?? 'COMMUNITY'}
                   </span>
                 )}
-                <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-400 text-[10px] font-black text-amber-950">
-                  🎭 {init.crashersCount} Redditors in Tonight&apos;s Line
+                <span className="font-stamp px-2 py-0.5 rounded-sm bg-[#8c6623]/15 border border-[#8c6623]/45 text-[9px] font-black text-[#4a3208] uppercase">
+                  {init.crashersCount} REDDITORS IN LINE
                 </span>
+                {init.progress.played && (
+                  <span className="font-stamp px-2 py-0.5 rounded-sm bg-[#1a0d14] text-[#f5d88e] text-[9px] font-black uppercase">
+                    BEST: {init.progress.bestScore} PTS
+                  </span>
+                )}
               </div>
             </div>
 
-            <div className="flex flex-col gap-2">
-              {activeClub.rules.map((r) => (
-                <div
-                  key={r.id}
-                  className={`p-2.5 rounded-xl border-2 flex items-center gap-3 ${
-                    r.kind === 'vip'
-                      ? 'bg-amber-100 border-amber-400'
-                      : r.kind === 'ban'
-                        ? 'bg-rose-50 border-rose-300'
-                        : 'bg-sky-50 border-sky-300'
-                  }`}
-                >
-                  <span className="text-2xl">{r.icon}</span>
-                  <div>
-                    <div className="text-xs font-black tracking-wide">{r.shortLabel}</div>
-                    <div className="text-[11px] text-[#4a3442]">{r.detail}</div>
+            {/* Section 1: Tonight's 3 Active Rules */}
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-stamp text-[10px] font-black uppercase tracking-[0.18em] text-[#5a424f]">
+                  TONIGHT&apos;S 3 RULES
+                </span>
+                <span className="font-stamp text-[9px] font-bold uppercase text-[#8c2d19]">
+                  CLOCK STARTS ON CLICK
+                </span>
+              </div>
+
+              {activeClub.rules.map((r, i) => {
+                const roleLabel =
+                  r.kind === 'ban'
+                    ? '01 · DRESS CODE BAN'
+                    : r.kind === 'pass'
+                      ? '02 · PASS CHECK'
+                      : '03 · VIP OVERRIDE';
+                return (
+                  <div
+                    key={r.id}
+                    className={`px-3 py-2 rounded-sm border-l-4 flex items-center gap-3 ${
+                      r.kind === 'vip'
+                        ? 'bg-amber-200/55 border-amber-700'
+                        : r.kind === 'ban'
+                          ? 'bg-rose-900/10 border-[#b91c3c]'
+                          : 'bg-sky-900/10 border-sky-800'
+                    }`}
+                  >
+                    <span className="text-xl shrink-0" aria-hidden="true">
+                      {r.icon}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-stamp text-[9px] font-black uppercase tracking-wider text-[#5a424f]">
+                          {roleLabel || `0${i + 1}`}
+                        </span>
+                        {r.kind === 'vip' && (
+                          <span className="font-stamp text-[8px] font-black px-1.5 py-0.5 bg-amber-800 text-amber-100 rounded-sm">
+                            BEATS BANS · +2s
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs font-black tracking-wide text-[#1a0d14] leading-snug">
+                        {r.shortLabel}
+                      </div>
+                      <div className="text-[11px] text-[#4a3442] leading-tight">{r.detail}</div>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
-            <div className="px-3 py-2 rounded-xl bg-fuchsia-100 border border-fuchsia-300 text-[11px] text-fuchsia-950 font-semibold text-center">
-              📻 Manager calls in a <b>surprise 4th rule</b> mid-shift! Watch for 💵 shady bribes (+2s on VIPs!).
+            {/* Section 2: How to Stamp / The 3 Swipes */}
+            <div className="pt-2 border-t border-dashed border-[#2b1620]/30">
+              <div className="font-stamp text-[10px] font-black uppercase tracking-[0.18em] text-[#5a424f] mb-1.5">
+                HOW TO WORK THE DOOR (SWIPE OR KEYS)
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 text-center">
+                <div className="px-2 py-1.5 rounded-sm bg-rose-900/10 border border-[#b91c3c]/45">
+                  <div className="font-stamp text-[11px] font-black text-[#9f1239]">← BOUNCE</div>
+                  <div className="text-[10px] text-[#4a3442] leading-tight mt-0.5">
+                    Breaks Ban or Pass
+                  </div>
+                </div>
+                <div className="px-2 py-1.5 rounded-sm bg-amber-500/20 border border-amber-700/55">
+                  <div className="font-stamp text-[11px] font-black text-amber-950">↑ VIP +2s</div>
+                  <div className="text-[10px] text-[#4a3442] leading-tight mt-0.5">
+                    Matches VIP Rule
+                  </div>
+                </div>
+                <div className="px-2 py-1.5 rounded-sm bg-emerald-900/10 border border-emerald-700/45">
+                  <div className="font-stamp text-[11px] font-black text-emerald-900">→ ADMIT</div>
+                  <div className="text-[10px] text-[#4a3442] leading-tight mt-0.5">
+                    Clean &amp; Valid Pass
+                  </div>
+                </div>
+              </div>
+              <div className="mt-2 text-[10px] text-[#5a424f] text-center font-medium">
+                Mid-shift radio calls in a <b className="text-[#1a0d14]">4th rule</b> at Guest #11.
+                Shady bribes pay big—unless it&apos;s an inspector.
+              </div>
             </div>
+
+            <VelvetRopeDivider />
 
             <button
               onClick={startShift}
-              className="w-full py-3 rounded-xl font-black text-sm tracking-wider uppercase text-[#fdf6e3] bg-[#be123c] hover:bg-[#9f1239] border-b-4 border-[#6b0820] active:translate-y-0.5 transition cursor-pointer shadow-lg"
+              className="w-full py-3 rounded-sm font-stamp font-black text-sm tracking-[0.16em] uppercase text-[#f6ecd7] bg-gradient-to-b from-[#be123c] to-[#881337] hover:brightness-110 border-2 border-[#4c0519] shadow-[0_5px_0_#4c0519,0_10px_24px_rgba(0,0,0,0.35)] active:translate-y-0.5 active:shadow-[0_2px_0_#4c0519] transition cursor-pointer"
             >
-              🕶️ OPEN THE VELVET ROPE
+              OPEN THE ROPE (45s)
             </button>
           </div>
         )}
 
         {/* VIEW 2: ACTIVE 45-SECOND SHIFT */}
         {view === 'playing' && currentGuest && (
-          <div className="relative w-full max-w-sm flex flex-col items-center gap-3">
-            {/* Instant Feedback Toast Banner */}
+          <div className="relative w-full max-w-sm my-auto flex flex-col items-center gap-3">
+            {/* Instant Feedback Stamp Strip */}
             <div className="h-7 flex items-center justify-center">
               {feedback && (
                 <div
-                  className={`px-3 py-1 rounded-full text-xs font-black tracking-wide shadow ${
+                  className={`font-stamp px-3 py-1 rounded-sm text-[11px] font-black tracking-wide shadow border ${
                     feedback.ok
-                      ? 'bg-emerald-500/25 border border-emerald-400 text-emerald-200'
-                      : 'bg-rose-600/35 border border-rose-400 text-rose-100'
+                      ? 'bg-emerald-950/85 border-emerald-400 text-emerald-200'
+                      : 'bg-rose-950/90 border-rose-400 text-rose-100'
                   }`}
                 >
                   {feedback.text} <span className="ml-1 opacity-90">{feedback.points}</span>
@@ -985,31 +1194,31 @@ export const App = () => {
 
             {/* Walkie-Talkie Mid-Shift Twist Overlay */}
             {twistBanner && (
-              <div className="absolute inset-x-0 top-12 z-40 rounded-2xl bg-gradient-to-br from-fuchsia-900 to-[#180914] border-2 border-fuchsia-300 p-4 text-center shadow-2xl">
-                <div className="text-xs font-black uppercase tracking-widest text-fuchsia-200">
-                  📻 WALKIE-TALKIE CALL FROM THE OWNER!
+              <div className="absolute inset-x-0 top-10 z-40 rounded-sm bg-[#190714] border-2 border-fuchsia-300 p-4 text-center shadow-[0_0_40px_rgba(217,70,239,0.5)]">
+                <div className="font-stamp text-[10px] font-black uppercase tracking-[0.22em] text-fuchsia-300">
+                  📻 WALKIE-TALKIE FROM THE OWNER
                 </div>
-                <div className="text-lg font-black text-white mt-1">
+                <div className="font-marquee text-lg font-black text-white mt-1">
                   NEW RULE: {activeClub.twistRule.icon} {activeClub.twistRule.shortLabel}
                 </div>
                 <div className="text-xs text-fuchsia-100 mt-0.5">{activeClub.twistRule.detail}</div>
               </div>
             )}
 
-            {/* Card Stack Container with Peeking Next Guest Card Behind */}
+            {/* Card Stack Container with Peeking Next Guest Slip Behind */}
             <div className="relative w-full">
               {nextGuest && (
-                <div className="pointer-events-none absolute inset-0 translate-y-2.5 scale-[0.96] rounded-3xl bg-[#efe3c8] border-2 border-[#d4a853]/50 opacity-75 flex items-end justify-center pb-2.5 text-[11px] font-bold text-[#7c5c6e]">
-                  Up next: {nextGuest.name}
+                <div className="pointer-events-none absolute inset-0 translate-y-2.5 scale-[0.96] rounded-sm bg-[#e5d3b0] border-2 border-[#8c6623]/55 opacity-80 flex items-end justify-center pb-2 font-stamp text-[10px] font-bold text-[#5a424f] uppercase">
+                  NEXT IN LINE: {nextGuest.name}
                 </div>
               )}
 
-              {/* Active Swipeable Guest Card */}
+              {/* Active Swipeable Guest Dossier Card */}
               <div
                 onPointerDown={onCardPointerDown}
                 onPointerMove={onCardPointerMove}
                 onPointerUp={onCardPointerUp}
-                onPointerCancel={onCardPointerUp}
+                onPointerCancel={onCardPointerCancel}
                 style={{
                   transform: flyingOut
                     ? `translate(${flyingOut.x}px, -24px) rotate(${flyingOut.rot}deg)`
@@ -1021,23 +1230,23 @@ export const App = () => {
                       ? 'transform 0.14s ease-in, opacity 0.14s ease-in'
                       : 'transform 0.18s ease-out',
                 }}
-                className={`relative z-10 w-full rounded-3xl bg-[#fdf6e3] text-[#1e1019] border-4 p-4 shadow-[0_18px_50px_rgba(0,0,0,0.65)] cursor-grab active:cursor-grabbing ${
-                  feverActive ? 'border-amber-400 animate-fever' : 'border-[#d4a853]'
+                className={`paper-stock ink-frame relative z-10 w-full rounded-sm text-[#1a0d14] p-4 cursor-grab active:cursor-grabbing touch-none ${
+                  feverActive ? 'animate-fever' : ''
                 } ${shaking ? 'animate-shake' : ''}`}
               >
-                {/* Live Stamp Overlay (flying or dragging) */}
+                {/* Tactile Rubber-Stamp Overlay (flying or dragging) */}
                 {(flyingOut || dragIntent) && (
                   <div
-                    className={`animate-stamp-pop absolute top-4 left-1/2 -translate-x-1/2 z-20 px-4 py-1 rounded-lg border-4 font-black text-xl tracking-widest uppercase shadow-lg pointer-events-none ${
+                    className={`animate-stamp-pop rubber-stamp font-stamp absolute top-5 left-1/2 -translate-x-1/2 z-20 px-4 py-1 rounded-sm font-black text-xl tracking-[0.18em] uppercase pointer-events-none ${
                       (flyingOut?.tone ?? dragIntent) === 'admit'
-                        ? 'border-emerald-600 text-emerald-700 bg-emerald-100/95'
+                        ? 'border-emerald-700 text-emerald-800 bg-[#f6ecd7]/95'
                         : (flyingOut?.tone ?? dragIntent) === 'bounce'
-                          ? 'border-rose-600 text-rose-700 bg-rose-100/95'
+                          ? 'border-[#b91c3c] text-[#9f1239] bg-[#f6ecd7]/95'
                           : (flyingOut?.tone ?? dragIntent) === 'bribe'
-                            ? 'border-emerald-700 text-emerald-900 bg-amber-200/95'
+                            ? 'border-emerald-800 text-emerald-900 bg-amber-100/95'
                             : (flyingOut?.tone ?? dragIntent) === 'busted'
-                              ? 'border-red-700 text-red-900 bg-red-200/95'
-                              : 'border-amber-500 text-amber-700 bg-amber-100/95'
+                              ? 'border-red-800 text-red-900 bg-red-100/95'
+                              : 'border-amber-700 text-amber-800 bg-amber-50/95'
                     }`}
                   >
                     {flyingOut
@@ -1052,7 +1261,7 @@ export const App = () => {
 
                 {/* Redditor Cameo Tag if a real subreddit member crashed the queue! */}
                 {currentGuest.redditorHandle && (
-                  <div className="mb-1.5 px-2.5 py-1 rounded-full bg-gradient-to-r from-[#ff4500]/15 via-amber-400/20 to-[#ff4500]/15 border border-[#ff4500]/40 flex items-center justify-center gap-1.5 text-[11px] font-black text-[#9a3412]">
+                  <div className="mb-2 px-2.5 py-1 rounded-sm bg-[#ff4500]/12 border border-[#ff4500]/45 flex items-center justify-center gap-1.5 font-stamp text-[10px] font-black text-[#9a3412] uppercase">
                     {currentGuest.redditorSnoovatar ? (
                       <img
                         src={currentGuest.redditorSnoovatar}
@@ -1062,40 +1271,40 @@ export const App = () => {
                     ) : (
                       <span>🎭</span>
                     )}
-                    <span>REDDITOR IN LINE • {currentGuest.redditorHandle}</span>
+                    <span>REDDITOR IN LINE · {currentGuest.redditorHandle}</span>
                   </div>
                 )}
 
-                {/* Top row: Guest Name + Pass Ticket */}
-                <div className="flex items-start justify-between gap-2 mb-2">
-                  <div>
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#7c5c6e]">
-                      Guest #{guestIdx + 1} • {currentGuest.species}
+                {/* Top row: Guest Name + Perforated Pass Ticket Stub */}
+                <div className="flex items-start justify-between gap-2 pb-2 border-b border-dashed border-[#2b1620]/25">
+                  <div className="min-w-0">
+                    <div className="font-stamp text-[10px] font-bold uppercase tracking-wider text-[#6e5260]">
+                      GUEST #{String(guestIdx + 1).padStart(2, '0')} · {currentGuest.species}
                     </div>
-                    <div className="text-lg font-black text-[#180914] leading-tight">
+                    <div className="font-marquee text-lg font-black text-[#1a0d14] leading-tight truncate">
                       {currentGuest.name}
                     </div>
                   </div>
 
-                  {/* VIP Pass Badge */}
+                  {/* Perforated Ticket Stub Pass Badge */}
                   <div
-                    className={`px-2.5 py-1.5 rounded-xl border-2 text-right shadow-sm shrink-0 ${
+                    className={`ticket-stub px-3 py-1.5 rounded-sm border text-right shadow-sm shrink-0 ${
                       currentGuest.passTier === 'gold'
-                        ? 'bg-gradient-to-br from-amber-200 to-yellow-400 border-amber-600 text-amber-950'
+                        ? 'bg-gradient-to-br from-amber-200 via-yellow-300 to-amber-400 border-amber-700 text-amber-950'
                         : currentGuest.passTier === 'silver'
-                          ? 'bg-gradient-to-br from-slate-100 to-slate-300 border-slate-500 text-slate-900'
-                          : 'bg-[#f5ebd6] border-dashed border-stone-500 text-stone-800'
+                          ? 'bg-gradient-to-br from-slate-100 via-slate-200 to-slate-300 border-slate-600 text-slate-900'
+                          : 'bg-[#efe1c1] border-dashed border-stone-600 text-stone-800'
                     }`}
                   >
-                    <div className="text-[9px] font-black uppercase tracking-wider opacity-80">
+                    <div className="font-stamp text-[8px] font-black uppercase tracking-widest opacity-80">
                       {currentGuest.passTier} PASS
                     </div>
-                    <div className="text-base font-black leading-none">
+                    <div className="font-stamp text-base font-black leading-none mt-0.5">
                       #{currentGuest.passNumber}
                     </div>
                     <div
-                      className={`text-[10px] font-black mt-0.5 ${
-                        currentGuest.passYear === 2025 ? 'text-rose-700' : 'text-emerald-800'
+                      className={`font-stamp text-[9px] font-black mt-0.5 ${
+                        currentGuest.passYear === 2025 ? 'text-[#b91c3c]' : 'text-emerald-900'
                       }`}
                     >
                       {currentGuest.passYear === 2025 ? 'EXP 2025' : 'VALID 2026'}
@@ -1104,12 +1313,12 @@ export const App = () => {
                 </div>
 
                 {/* Character Portrait */}
-                <div className="flex justify-center my-1">
-                  <GuestAvatar guest={currentGuest} size={148} />
+                <div className="flex justify-center my-1.5">
+                  <GuestAvatar guest={currentGuest} size={146} />
                 </div>
 
-                {/* Speech Bubble */}
-                <div className="mt-1.5 px-3 py-2 rounded-xl bg-[#f3e7ce] border border-[#d4a853]/50 text-center text-xs font-semibold italic text-[#3b2330]">
+                {/* Door Dialogue Slip */}
+                <div className="mt-1 px-3 py-2 rounded-sm bg-[#ede0c3] border-l-2 border-[#8c6623] text-center text-xs font-semibold italic text-[#36202b]">
                   &ldquo;{currentGuest.quote}&rdquo;
                 </div>
 
@@ -1118,33 +1327,36 @@ export const App = () => {
                   <button
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={() => handleDecision('bribe')}
-                    className="mt-2 w-full py-2 rounded-xl font-black text-xs bg-gradient-to-r from-emerald-500 via-amber-300 to-emerald-500 hover:brightness-105 text-[#180914] border-2 border-emerald-800 shadow cursor-pointer"
+                    className="mt-2 w-full py-2 rounded-sm font-stamp font-black text-[11px] bg-gradient-to-r from-emerald-700 via-emerald-600 to-emerald-700 hover:brightness-110 text-[#f6ecd7] border-2 border-amber-300/80 shadow cursor-pointer"
                   >
-                    💵 TAKE BRIBE (+{currentGuest.bribeOffer} pts • Risk Inspector!)
+                    💵 TAKE BRIBE (+{currentGuest.bribeOffer} PTS · RISK INSPECTOR!)
                   </button>
                 )}
               </div>
             </div>
 
-            {/* Big Crisp Bouncer Stamp Buttons */}
+            {/* Tactile Brass-Trimmed Bouncer Stampers */}
             <div className="w-full grid grid-cols-3 gap-2">
               <button
                 onClick={() => handleDecision('bounce')}
-                className="py-3 rounded-2xl font-black text-xs sm:text-sm bg-rose-600 hover:bg-rose-500 text-white border-b-4 border-rose-900 active:translate-y-0.5 transition cursor-pointer shadow-lg"
+                className="py-3 rounded-sm font-stamp font-black text-xs bg-gradient-to-b from-[#be123c] to-[#881337] hover:brightness-110 text-[#f6ecd7] border border-rose-300/40 shadow-[0_4px_0_#4c0519] active:translate-y-0.5 active:shadow-[0_1px_0_#4c0519] transition cursor-pointer flex flex-col items-center leading-tight"
               >
-                ← BOUNCE ❌
+                <span>← BOUNCE</span>
+                <span className="text-[9px] opacity-75 font-normal mt-0.5">DENY</span>
               </button>
               <button
                 onClick={() => handleDecision('vip')}
-                className="py-3 rounded-2xl font-black text-xs sm:text-sm bg-gradient-to-b from-amber-300 to-amber-500 hover:brightness-105 text-[#180914] border-b-4 border-amber-800 active:translate-y-0.5 transition cursor-pointer shadow-lg"
+                className="py-3 rounded-sm font-stamp font-black text-xs bg-gradient-to-b from-[#f7e1a0] via-[#d4a853] to-[#b58732] hover:brightness-110 text-[#1a0d14] border border-amber-100/70 shadow-[0_4px_0_#66450d] active:translate-y-0.5 active:shadow-[0_1px_0_#66450d] transition cursor-pointer flex flex-col items-center leading-tight"
               >
-                ↑ VIP ⭐
+                <span>↑ VIP ★</span>
+                <span className="text-[9px] opacity-80 font-bold mt-0.5">+2 SEC</span>
               </button>
               <button
                 onClick={() => handleDecision('admit')}
-                className="py-3 rounded-2xl font-black text-xs sm:text-sm bg-emerald-600 hover:bg-emerald-500 text-white border-b-4 border-emerald-900 active:translate-y-0.5 transition cursor-pointer shadow-lg"
+                className="py-3 rounded-sm font-stamp font-black text-xs bg-gradient-to-b from-emerald-600 to-emerald-800 hover:brightness-110 text-[#f6ecd7] border border-emerald-300/40 shadow-[0_4px_0_#064e3b] active:translate-y-0.5 active:shadow-[0_1px_0_#064e3b] transition cursor-pointer flex flex-col items-center leading-tight"
               >
-                ADMIT ✅ →
+                <span>ADMIT →</span>
+                <span className="text-[9px] opacity-75 font-normal mt-0.5">ALLOW</span>
               </button>
             </div>
           </div>
@@ -1152,17 +1364,19 @@ export const App = () => {
 
         {/* VIEW 3: SHIFT DEBRIEF & LEADERBOARD */}
         {view === 'debrief' && shiftResult && (
-          <div className="w-full max-w-md rounded-2xl bg-[#fdf6e3] text-[#1e1019] border-2 border-[#d4a853] p-5 shadow-2xl flex flex-col gap-3 max-h-[90vh] overflow-y-auto">
-            <div className="text-center border-b-2 border-dashed border-[#d4a853]/60 pb-2.5">
-              <div className="text-[11px] font-black uppercase tracking-widest text-[#be123c]">
-                Shift Complete • {activeClub.clubName}
+          <div className="paper-stock ink-frame relative w-full max-w-md rounded-sm text-[#1a0d14] px-5 pt-6 pb-4 my-auto flex flex-col gap-2.5">
+            <BrassClipboardClip />
+            {/* Hero Score & Essentials */}
+            <div className="text-center border-b-2 border-dashed border-[#2b1620]/25 pb-2.5">
+              <div className="font-stamp text-[10px] font-black uppercase tracking-[0.2em] text-[#9f1239]">
+                SHIFT REPORT · {activeClub.clubName}
               </div>
-              <div className="text-3xl font-black text-[#180914] mt-0.5">
+              <div className="font-marquee text-3xl font-black text-[#1a0d14] mt-0.5 leading-tight">
                 {shiftResult.score} pts
               </div>
-              <div className="text-xs font-semibold text-[#5c4352]">
+              <div className="text-xs font-semibold text-[#5c4352] mt-0.5">
                 {shiftResult.guestsHandled} Guests • {shiftResult.accuracy}% Acc • 🔥{' '}
-                {shiftResult.maxStreak}x Streak • ⭐ {shiftResult.vipsSpotted} VIPs
+                {shiftResult.maxStreak}x • ⭐ {shiftResult.vipsSpotted} VIPs
                 {shiftResult.bribesWon > 0 ? ` • 💵 ${shiftResult.bribesWon}` : ''}
                 {shiftResult.bribesBusted > 0 ? ` • 🚨 ${shiftResult.bribesBusted}` : ''}
               </div>
@@ -1174,7 +1388,7 @@ export const App = () => {
             </div>
 
             {incomingChallenge && (
-              <div className="px-3 py-1.5 rounded-xl bg-[#f3e7ce] border border-[#d4a853] flex items-center justify-between text-xs font-bold">
+              <div className="px-3 py-1.5 rounded-sm bg-[#f3e7ce] border border-[#d4a853] flex items-center justify-between text-xs font-bold">
                 <span>⚔️ vs u/{incomingChallenge.challenger} ({incomingChallenge.score} pts)</span>
                 <span className={challengeDiff >= 0 ? 'text-emerald-700 font-black' : 'text-rose-700 font-black'}>
                   {challengeDiff >= 0 ? `+${challengeDiff} Ahead!` : `${challengeDiff} pts`}
@@ -1182,164 +1396,203 @@ export const App = () => {
               </div>
             )}
 
-            <div className="flex flex-col gap-1.5">
-              {init.hardestGuest && (
-                <div className="px-3 py-1.5 rounded-xl bg-rose-100 border border-rose-300 text-xs text-rose-950 font-semibold text-center">
-                  🎭 Tonight&apos;s Trickster: <b>{init.hardestGuest.name}</b> fooled{' '}
-                  <b>{init.hardestGuest.failPct}%</b> of Reddit bouncers!
-                </div>
-              )}
-              {init.bribeStat && (
-                <div className="px-3 py-1.5 rounded-xl bg-amber-100 border border-amber-300 text-xs text-amber-950 font-semibold text-center">
-                  💵 Bribe Watch: <b>{init.bribeStat.tookPct}%</b> took <b>{init.bribeStat.guestName}&apos;s</b> bribe (
-                  {init.bribeStat.outcome === 'cash' ? '💰 Paid out!' : '🚨 Undercover bust!'})
-                </div>
-              )}
-            </div>
-
-            <div>
-              <div className="text-[11px] font-black uppercase tracking-wider text-[#7c5c6e] mb-1.5">
-                Top Bouncers Tonight
-              </div>
-              <div className="flex flex-col gap-1.5">
-                {init.leaderboard.slice(0, 5).map((entry) => (
-                  <div
-                    key={entry.username}
-                    className={`flex items-center justify-between px-3 py-1.5 rounded-xl text-xs border ${
-                      entry.username === init.username
-                        ? 'bg-amber-200/70 border-amber-500 font-bold'
-                        : 'bg-[#f3e7ce] border-[#d4a853]/40'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-black text-[#9a3412] w-5">#{entry.rank}</span>
-                      {entry.snoovatarUrl ? (
-                        <img
-                          src={entry.snoovatarUrl}
-                          alt=""
-                          className="w-5 h-5 rounded-full object-cover"
-                        />
-                      ) : (
-                        <span>🕶️</span>
-                      )}
-                      <span className="truncate">{entry.username}</span>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-[#5c4352]">{entry.accuracy}%</span>
-                      <span className="font-black">{entry.score}</span>
-                    </div>
+            {/* Crowd Highlights (Trickster & Bribe Watch) */}
+            {(init.hardestGuest || init.bribeStat) && (
+              <div className="flex flex-col gap-1">
+                {init.hardestGuest && (
+                  <div className="px-2.5 py-1 rounded-sm bg-rose-100/90 border border-rose-300/80 text-[11px] text-rose-950 font-semibold text-center">
+                    🎭 <b>{init.hardestGuest.name}</b> fooled <b>{init.hardestGuest.failPct}%</b> of bouncers tonight
                   </div>
-                ))}
+                )}
+                {init.bribeStat && (
+                  <div className="px-2.5 py-1 rounded-sm bg-amber-100/90 border border-amber-300/80 text-[11px] text-amber-950 font-semibold text-center">
+                    💵 <b>{init.bribeStat.tookPct}%</b> took <b>{init.bribeStat.guestName}&apos;s</b> bribe (
+                    {init.bribeStat.outcome === 'cash' ? '💰 Paid!' : '🚨 Busted!'})
+                  </div>
+                )}
               </div>
-            </div>
+            )}
 
-            <div className="flex flex-col gap-2">
-              <button
-                onClick={() => setView('crash')}
-                className="w-full py-2.5 rounded-xl font-black text-xs bg-gradient-to-r from-[#ff4500] to-[#d97706] text-white border-b-4 border-[#9a3412] cursor-pointer shadow"
-              >
-                {init.myCrasher
-                  ? `🎭 In Line as u/${init.myCrasher.username} • Fooled ${init.myCrasher.fooledCount}/${init.myCrasher.seenCount} (Edit Cameo)`
-                  : '🎭 Crash Tonight’s Line (Let Next Player Judge You!)'}
-              </button>
-              <button
-                onClick={startShift}
-                className="w-full py-2.5 rounded-xl font-black text-sm text-[#fdf6e3] bg-[#be123c] hover:bg-[#9f1239] border-b-4 border-[#6b0820] cursor-pointer"
-              >
-                ↺ WORK ANOTHER SHIFT (BEAT {init.progress.bestScore})
-              </button>
-              <button
-                disabled={sharing || postedComment}
-                onClick={() => void handleShareComment()}
-                className={`w-full py-2 rounded-xl text-xs font-black cursor-pointer ${
-                  postedComment
-                    ? 'bg-emerald-700 text-white cursor-default'
-                    : 'bg-[#180914] text-[#f6d58e] hover:bg-[#2a0f22]'
-                }`}
-              >
-                {sharing
-                  ? 'Posting...'
-                  : postedComment
-                    ? '✅ Shift Stamp Card Posted!'
-                    : '💬 Post Stamp Card to Comments'}
-              </button>
-              <div className="grid grid-cols-2 gap-2">
+            {/* Primary Actions (Clean 2-Row Focus) */}
+            <div className="flex flex-col gap-1.5">
+              <div className="flex gap-2">
+                <button
+                  onClick={startShift}
+                  className="flex-1 py-2.5 rounded-sm font-stamp font-black text-xs text-[#f6ecd7] bg-gradient-to-b from-[#be123c] to-[#881337] hover:brightness-110 border border-[#4c0519] shadow-[0_3px_0_#4c0519] active:translate-y-0.5 cursor-pointer"
+                >
+                  ↺ RUN IT BACK (BEST {Math.max(init.progress.bestScore, shiftResult.score)})
+                </button>
+                <button
+                  disabled={sharing || postedComment}
+                  onClick={() => void handleShareComment()}
+                  className={`px-3 py-2.5 rounded-sm font-stamp font-black text-[11px] cursor-pointer shrink-0 ${
+                    postedComment
+                      ? 'bg-emerald-700 text-white cursor-default'
+                      : 'bg-[#180914] text-[#f6d58e] hover:bg-[#2a0f22]'
+                  }`}
+                >
+                  {sharing ? '...' : postedComment ? '✅ POSTED' : '💬 POST CARD'}
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
                 <button
                   onClick={() => void handleChallengeFriend()}
-                  className="py-2 rounded-xl text-xs font-black bg-[#d4a853] hover:brightness-105 text-[#180914] cursor-pointer"
+                  className="py-1.5 rounded-sm text-[11px] font-black bg-[#d4a853] hover:brightness-105 text-[#180914] cursor-pointer"
                 >
-                  📲 Challenge Friend
+                  📲 Challenge
                 </button>
                 <button
-                  onClick={async () => {
-                    await navigator.clipboard?.writeText(buildShiftCard());
-                    showToast('Shift report copied!');
-                  }}
-                  className="py-2 rounded-xl text-xs font-black bg-[#e8d9b8] text-[#180914] border border-[#d4a853] cursor-pointer"
+                  onClick={() => void copyToClipboard(buildShiftCard(), 'Shift report copied!')}
+                  className="py-1.5 rounded-sm text-[11px] font-black bg-[#e8d9b8] text-[#180914] border border-[#d4a853]/80 cursor-pointer"
                 >
-                  📋 Copy Card
+                  📋 Copy
+                </button>
+                <button
+                  onClick={() => setView('briefing')}
+                  className="py-1.5 rounded-sm font-stamp font-black text-[10px] text-[#1a0d14] bg-[#e8d9b8] hover:bg-[#dfc99b] border border-[#8c6623]/60 cursor-pointer"
+                  title="Review Tonight's Rules Clipboard"
+                >
+                  RULES
                 </button>
               </div>
             </div>
 
-            {/* Vote Tomorrow's House Rule (Subreddit Poll) */}
-            <div className="rounded-xl bg-[#f3e7ce] border border-[#d4a853]/60 p-3 flex flex-col gap-1.5">
-              <div className="flex items-center justify-between text-[11px] font-black uppercase tracking-wider text-[#9a3412]">
-                <span>🗳️ Vote Tomorrow&apos;s Rule</span>
-                <span className="text-[#5c4352]">
-                  {init.tomorrowPoll.totalVotes} vote{init.tomorrowPoll.totalVotes === 1 ? '' : 's'}
-                </span>
+            {/* Clean 2-Tab Drawer: Vote & Cameo vs. Leaderboard */}
+            <div className="pt-1 border-t border-[#d4a853]/40 flex flex-col gap-2">
+              <div className="grid grid-cols-2 gap-1 p-0.5 rounded-sm bg-[#e8d9b8]/80 border border-[#d4a853]/50">
+                <button
+                  onClick={() => setDebriefTab('community')}
+                  className={`py-1 rounded-sm font-stamp text-[10px] font-black uppercase transition cursor-pointer ${
+                    debriefTab === 'community'
+                      ? 'bg-[#180914] text-[#f6d58e] shadow-sm'
+                      : 'text-[#5c4352] hover:text-[#1a0d14]'
+                  }`}
+                >
+                  🗳️ Vote &amp; Cameo
+                </button>
+                <button
+                  onClick={() => setDebriefTab('leaderboard')}
+                  className={`py-1 rounded-sm font-stamp text-[10px] font-black uppercase transition cursor-pointer ${
+                    debriefTab === 'leaderboard'
+                      ? 'bg-[#180914] text-[#f6d58e] shadow-sm'
+                      : 'text-[#5c4352] hover:text-[#1a0d14]'
+                  }`}
+                >
+                  🏆 Top Bouncers
+                </button>
               </div>
-              <div className="flex flex-col gap-1">
-                {init.tomorrowPoll.options.map((opt) => {
-                  const picked = init.tomorrowPoll.userVote === opt.ruleId;
-                  return (
-                    <button
-                      key={opt.ruleId}
-                      disabled={votingRule}
-                      onClick={() => void handleVoteRule(opt.ruleId)}
-                      className={`relative overflow-hidden px-2.5 py-1.5 rounded-lg text-xs font-bold border text-left flex items-center justify-between cursor-pointer ${
-                        picked
-                          ? 'border-[#be123c] bg-rose-100 text-[#180914]'
-                          : 'border-[#d4a853]/50 bg-[#fdf6e3] hover:bg-amber-50 text-[#1e1019]'
+
+              {debriefTab === 'community' ? (
+                <div className="flex flex-col gap-2">
+                  {/* Vote Tomorrow's House Rule */}
+                  <div className="rounded-sm bg-[#f3e7ce] border border-[#d4a853]/60 p-2.5 flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-[#9a3412]">
+                      <span>🗳️ Vote Tomorrow&apos;s Rule</span>
+                      <span className="text-[#5c4352]">
+                        {init.tomorrowPoll.totalVotes} vote{init.tomorrowPoll.totalVotes === 1 ? '' : 's'}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      {init.tomorrowPoll.options.map((opt) => {
+                        const picked = init.tomorrowPoll.userVote === opt.ruleId;
+                        return (
+                          <button
+                            key={opt.ruleId}
+                            disabled={votingRule}
+                            onClick={() => void handleVoteRule(opt.ruleId)}
+                            className={`relative overflow-hidden px-2.5 py-1.5 rounded-sm text-xs font-bold border text-left flex items-center justify-between cursor-pointer ${
+                              picked
+                                ? 'border-[#be123c] bg-rose-100 text-[#180914]'
+                                : 'border-[#d4a853]/50 bg-[#fdf6e3] hover:bg-amber-50 text-[#1e1019]'
+                            }`}
+                          >
+                            <div
+                              className="absolute inset-y-0 left-0 bg-[#d4a853]/25 pointer-events-none transition-all"
+                              style={{ width: `${opt.pct}%` }}
+                            />
+                            <span className="relative z-10 flex items-center gap-1.5">
+                              <span>{opt.icon}</span>
+                              <span>{opt.shortLabel}</span>
+                              {picked && <span className="text-[10px] font-black text-[#be123c]">✓</span>}
+                            </span>
+                            <span className="relative z-10 text-[11px] font-black text-[#5c4352]">
+                              {opt.pct}%
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => setView('crash')}
+                    className="w-full py-2 rounded-sm font-black text-xs bg-gradient-to-r from-[#ff4500] to-[#d97706] text-white border-b-2 border-[#9a3412] cursor-pointer shadow-sm"
+                  >
+                    {init.myCrasher
+                      ? `🎭 In Line as u/${init.myCrasher.username} • Fooled ${init.myCrasher.fooledCount}/${init.myCrasher.seenCount}`
+                      : '🎭 Crash Tonight’s Line (Tricks Next Player!)'}
+                  </button>
+
+                  <button
+                    disabled={subscribed || subscribing}
+                    onClick={() => void handleSubscribeSubreddit()}
+                    className={`w-full py-2 rounded-sm font-stamp font-black text-[11px] uppercase tracking-wide border transition ${
+                      subscribed
+                        ? 'bg-emerald-100 border-emerald-600 text-emerald-900 cursor-default'
+                        : 'bg-[#180914] border-[#d4a853] text-[#f6d58e] hover:bg-[#2a0f22] cursor-pointer'
+                    }`}
+                  >
+                    {subscribed
+                      ? `✅ Joined r/${init.subredditName ?? 'velvetrope'}`
+                      : subscribing
+                        ? 'Joining...'
+                        : `🔔 Join r/${init.subredditName ?? 'velvetrope'} — Nightly Shifts`}
+                  </button>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {init.leaderboard.slice(0, 5).map((entry) => (
+                    <div
+                      key={entry.username}
+                      className={`flex items-center justify-between px-3 py-1.5 rounded-sm text-xs border ${
+                        entry.username === init.username
+                          ? 'bg-amber-200/70 border-amber-500 font-bold'
+                          : 'bg-[#f3e7ce] border-[#d4a853]/40'
                       }`}
                     >
-                      <div
-                        className="absolute inset-y-0 left-0 bg-[#d4a853]/25 pointer-events-none transition-all"
-                        style={{ width: `${opt.pct}%` }}
-                      />
-                      <span className="relative z-10 flex items-center gap-1.5">
-                        <span>{opt.icon}</span>
-                        <span>{opt.shortLabel}</span>
-                        {picked && <span className="text-[10px] font-black text-[#be123c]">✓</span>}
-                      </span>
-                      <span className="relative z-10 text-[11px] font-black text-[#5c4352]">
-                        {opt.pct}%
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-black text-[#9a3412] w-5">#{entry.rank}</span>
+                        {entry.snoovatarUrl ? (
+                          <img
+                            src={entry.snoovatarUrl}
+                            alt=""
+                            className="w-5 h-5 rounded-full object-cover"
+                          />
+                        ) : (
+                          <span>🕶️</span>
+                        )}
+                        <span className="truncate">{entry.username}</span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-[#5c4352]">{entry.accuracy}%</span>
+                        <span className="font-black">{entry.score}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
-            <div className="flex items-center justify-between pt-2 border-t border-[#d4a853]/40 text-[11px] font-bold text-[#5c4352]">
+            <div className="flex items-center justify-center pt-1.5 border-t border-[#d4a853]/40 text-[11px] font-bold text-[#5c4352]">
               <span>⏳ Next night in {nextNightIn}</span>
-              {init.subredditName && (
-                <button
-                  disabled={subscribed || subscribing}
-                  onClick={() => void handleSubscribeSubreddit()}
-                  className="px-2.5 py-1 rounded-lg bg-[#180914] text-[#f6d58e] cursor-pointer"
-                >
-                  {subscribed ? `✅ Joined r/${init.subredditName}` : `🔔 Join r/${init.subredditName}`}
-                </button>
-              )}
             </div>
           </div>
         )}
 
         {/* VIEW 4: PAST 7 NIGHTS ARCHIVE */}
         {view === 'archive' && (
-          <div className="w-full max-w-sm rounded-2xl bg-[#fdf6e3] text-[#1e1019] border-2 border-[#d4a853] p-5 shadow-2xl flex flex-col gap-3">
+          <div className="paper-stock ink-frame relative w-full max-w-sm rounded-sm text-[#1a0d14] px-5 pt-6 pb-4 my-auto flex flex-col gap-3">
+            <BrassClipboardClip />
             <div className="flex items-center justify-between">
               <h2 className="text-base font-black">📅 Past Club Nights</h2>
               <button
@@ -1373,7 +1626,8 @@ export const App = () => {
 
         {/* VIEW 6: CRASH TONIGHT'S LINE (ASYNC REDDITOR CAMEO CREATOR) */}
         {view === 'crash' && (
-          <div className="w-full max-w-md rounded-2xl bg-[#fdf6e3] text-[#1e1019] border-2 border-[#d4a853] p-4 shadow-2xl flex flex-col gap-2.5 max-h-[90vh] overflow-y-auto">
+          <div className="paper-stock ink-frame relative w-full max-w-md rounded-sm text-[#1a0d14] px-4 pt-6 pb-4 my-auto flex flex-col gap-2.5">
+            <BrassClipboardClip />
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-base font-black">🎭 Crash Tonight&apos;s Line</h2>
@@ -1439,7 +1693,7 @@ export const App = () => {
               );
             })()}
 
-            <div className="grid grid-cols-3 gap-1.5 text-[11px] font-bold">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px] font-bold">
               <label className="flex flex-col gap-0.5">
                 Species
                 <select
@@ -1497,13 +1751,28 @@ export const App = () => {
                 </select>
               </label>
               <label className="flex flex-col gap-0.5">
+                Shirt Color
+                <select
+                  value={crashShirt}
+                  onChange={(e) => setCrashShirt(e.target.value as ShirtColor)}
+                  className="px-2 py-1 rounded-lg bg-white border border-[#d4a853]"
+                >
+                  {(['crimson', 'emerald', 'cobalt', 'gold', 'violet'] as ShirtColor[]).map((c) => (
+                    <option key={c} value={c}>
+                      {c === 'emerald' ? 'emerald (green)' : c}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex flex-col gap-0.5">
                 Pass #
                 <input
                   type="number"
                   min={10}
                   max={99}
-                  value={crashPassNumber}
-                  onChange={(e) => setCrashPassNumber(Math.max(10, Math.min(99, Number(e.target.value) || 42)))}
+                  value={crashPassInput}
+                  onChange={(e) => setCrashPassInput(e.target.value)}
+                  onBlur={() => setCrashPassInput(String(clampPassNumber(crashPassInput)))}
                   className="px-2 py-1 rounded-lg bg-white border border-[#d4a853]"
                 />
               </label>
@@ -1518,28 +1787,29 @@ export const App = () => {
                   <option value={2025}>2025 (Expired)</option>
                 </select>
               </label>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
-              <div className="flex items-center gap-2">
-                <label className="flex items-center gap-1 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={crashMustache}
-                    onChange={(e) => setCrashMustache(e.target.checked)}
-                  />
-                  Mustache
-                </label>
+              <label className="flex flex-col gap-0.5">
+                Pass Tier
                 <select
                   value={crashPassTier}
                   onChange={(e) => setCrashPassTier(e.target.value as PassTier)}
-                  className="px-2 py-0.5 rounded-lg bg-white border border-[#d4a853]"
+                  className="px-2 py-1 rounded-lg bg-white border border-[#d4a853]"
                 >
-                  <option value="gold">Gold Pass</option>
-                  <option value="silver">Silver Pass</option>
-                  <option value="paper">Paper Pass</option>
+                  <option value="gold">Gold</option>
+                  <option value="silver">Silver</option>
+                  <option value="paper">Paper</option>
                 </select>
-              </div>
+              </label>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+              <label className="flex items-center gap-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={crashMustache}
+                  onChange={(e) => setCrashMustache(e.target.checked)}
+                />
+                Mustache
+              </label>
               <button
                 onClick={handleRandomizeCrash}
                 className="px-2.5 py-1 rounded-lg bg-[#e8d9b8] border border-[#d4a853] font-black cursor-pointer"
@@ -1570,7 +1840,8 @@ export const App = () => {
 
         {/* VIEW 5: HOST A CUSTOM CLUB NIGHT (UGC) */}
         {view === 'host' && (
-          <div className="w-full max-w-md rounded-2xl bg-[#fdf6e3] text-[#1e1019] border-2 border-[#d4a853] p-5 shadow-2xl flex flex-col gap-3">
+          <div className="paper-stock ink-frame relative w-full max-w-md rounded-sm text-[#1a0d14] px-5 pt-6 pb-4 my-auto flex flex-col gap-3">
+            <BrassClipboardClip />
             <div className="flex items-center justify-between">
               <h2 className="text-base font-black">🎟️ Host a Custom Club Night</h2>
               <button
@@ -1626,7 +1897,7 @@ export const App = () => {
               >
                 {Object.values(VIP_RULES).map((r) => (
                   <option key={r.id} value={r.id}>
-                    {r.icon} {r.shortLabel} — {r.detail}
+                    {r.shortLabel.startsWith(r.icon) ? r.shortLabel : `${r.icon} ${r.shortLabel}`} — {r.detail}
                   </option>
                 ))}
               </select>
@@ -1644,14 +1915,14 @@ export const App = () => {
 
       {/* Live decisions progress footer */}
       {view === 'playing' && (
-        <footer className="px-4 py-1.5 bg-[#12060f]/95 border-t border-[#d4a853]/25 flex items-center justify-between text-[11px] text-[#f6d58e]/80">
-          <span>Processed: {decisions.length} guests</span>
-          <span>Swipe ← Bounce • ↑ VIP • → Admit</span>
+        <footer className="px-4 py-1.5 bg-[#0f050b]/95 border-t border-[#d4a853]/30 flex items-center justify-between font-stamp text-[10px] text-[#f5d88e]/80 uppercase">
+          <span>PROCESSED: {decisions.length}</span>
+          <span>← BOUNCE · ↑ VIP +2s · → ADMIT</span>
         </footer>
       )}
 
       {toast && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[#180914] border border-[#d4a853] text-xs font-bold text-[#f6d58e] shadow-xl">
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-sm bg-[#12060d] border border-[#d4a853] font-stamp text-xs font-bold text-[#f5d88e] shadow-xl">
           {toast}
         </div>
       )}

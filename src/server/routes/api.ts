@@ -402,6 +402,7 @@ api.post('/submit-shift', async (c) => {
   let progKey: string;
   let scopeKey: string;
   let lbKey: string;
+  let shiftDate: string | undefined;
 
   if (body.customClubId) {
     const raw = await redis.get(`custom:${body.customClubId}`);
@@ -414,6 +415,7 @@ api.post('/submit-shift', async (c) => {
     lbKey = `lb:custom:${baseClub.id}`;
   } else {
     const date = /^\d{4}-\d{2}-\d{2}$/.test(body.date) ? body.date : getTodayUTC();
+    shiftDate = date;
     const votedBan = await loadWinningVotedBan(date);
     baseClub = getDailyClubNight(date, votedBan);
     progKey = `prog:daily:${date}:${bouncer.username}`;
@@ -513,8 +515,9 @@ api.post('/submit-shift', async (c) => {
   }
 
   let streak = (await loadStreak(bouncer.username)).streak;
-  if (!body.customClubId) {
-    const st = await updateStreak(bouncer.username, body.date || getTodayUTC());
+  const today = getTodayUTC();
+  if (!body.customClubId && shiftDate === today) {
+    const st = await updateStreak(bouncer.username, today);
     streak = st.streak;
     await tryUpdateFlair(bouncer.username, streak, progress.bestScore);
   }
@@ -562,7 +565,7 @@ api.post('/share-comment', async (c) => {
 api.post('/create-custom', async (c) => {
   const body = await c.req.json<CreateCustomClubRequest>();
   const bouncer = await getCurrentBouncer();
-  const clubName = (body.clubName || 'Club Chaos').trim().slice(0, 36);
+  const clubName = (body.clubName?.trim() || 'Club Chaos').slice(0, 36);
   const banRule = BAN_RULES[body.banRule] ? body.banRule : 'no-hats';
   const passRule = PASS_RULES[body.passRule] ? body.passRule : 'even-pass';
   const vipRule = VIP_RULES[body.vipRule] ? body.vipRule : 'vip-banana';
@@ -692,6 +695,12 @@ api.post('/vote-rule', async (c) => {
     body.tomorrowDate && /^\d{4}-\d{2}-\d{2}$/.test(body.tomorrowDate)
       ? body.tomorrowDate
       : getTomorrowUTC();
+  if (tomorrowDate <= getTodayUTC()) {
+    return c.json<ErrorResponse>(
+      { status: 'error', message: "Voting for today's rule has closed" },
+      400
+    );
+  }
   const candidates = getTomorrowRuleCandidates(tomorrowDate);
   if (!candidates.includes(body.ruleId)) {
     return c.json<ErrorResponse>({ status: 'error', message: 'Invalid rule candidate' }, 400);

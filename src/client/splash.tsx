@@ -16,7 +16,14 @@ import {
 } from '../shared/gameLogic';
 import { type ClubChallengePayload, parseClubChallenge } from '../shared/shareChallenge';
 import type { InitClubPayload } from '../shared/types';
+import { VelvetRopeDivider } from './ClubDecor';
 import { GuestAvatar } from './GuestAvatar';
+
+const RULE_TAG: Record<'ban' | 'pass' | 'vip', string> = {
+  ban: 'BAN',
+  pass: 'PASS',
+  vip: 'VIP',
+};
 
 export const Splash = () => {
   const [init, setInit] = useState<InitClubPayload | null>(null);
@@ -84,79 +91,94 @@ export const Splash = () => {
   const sampleGuest = club.guests[0]!;
 
   return (
-    <div className="relative w-full h-full min-h-[360px] bg-gradient-to-b from-[#250c1e] via-[#180914] to-[#0d050b] overflow-hidden flex flex-col justify-between p-4 text-[#fdf6e3]">
-      {/* Art-Deco Gold Corner Frame */}
-      <div className="pointer-events-none absolute inset-2.5 border border-[#d4a853]/35 rounded-xl" />
+    <div className="speakeasy-bg relative w-full h-full min-h-[360px] overflow-hidden flex flex-col justify-between p-4 text-[#f6ecd7]">
+      {/* Art-Deco Double Brass Frame */}
+      <div className="pointer-events-none absolute inset-2.5 border border-[#d4a853]/40" />
+      <div className="pointer-events-none absolute inset-3.5 border border-[#d4a853]/15" />
 
-      {/* Top Marquee Badge */}
-      <div className="relative z-10 flex items-center justify-between gap-2">
+      {/* Top Marquee Metadata Row */}
+      <div className="relative z-10 flex items-center justify-between gap-2 px-1">
         <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black tracking-widest uppercase bg-[#d4a853]/20 border border-[#d4a853]/60 text-[#f6d58e]">
+          <span className="font-stamp px-2 py-0.5 text-[10px] font-bold uppercase bg-[#240a18] border border-[#d4a853]/60 text-[#f5d88e]">
             {init?.mode === 'custom'
-              ? '🎟️ Custom Club'
-              : `✦ Night #${club.nightNumber} • ${formatDisplayDate(club.date)}`}
+              ? 'CUSTOM NIGHT'
+              : `NIGHT #${club.nightNumber} · ${formatDisplayDate(club.date)}`}
           </span>
           {club.votedByCommunity && (
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/25 border border-emerald-300/60 text-emerald-200">
-              🗳️ Voted Rule
+            <span className="font-stamp px-2 py-0.5 text-[10px] font-bold uppercase bg-emerald-950/80 border border-emerald-400/60 text-emerald-200">
+              VOTED RULE
             </span>
           )}
         </div>
         {init && init.streak > 0 && (
-          <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#ff2e63]/25 border border-[#ff2e63]/60 text-rose-200 shrink-0">
-            🔥 {init.streak}d Streak
+          <span className="font-stamp px-2 py-0.5 text-[10px] font-bold bg-[#7a0e25] border border-[#f5d88e]/60 text-[#f6ecd7] shrink-0">
+            {init.streak}D STREAK
           </span>
         )}
       </div>
 
-      {/* Incoming Friend Challenge Pill */}
+      {/* Incoming Friend Challenge Strip */}
       {incomingChallenge && (
         <div className="relative z-10 flex justify-center mt-1">
-          <div className="px-3.5 py-1 rounded-full bg-[#be123c] border border-[#f6d58e]/70 text-[11px] font-black text-[#fdf6e3] shadow-lg">
-            ⚔️ Beat u/{incomingChallenge.challenger}: {incomingChallenge.score} pts ({incomingChallenge.accuracy}%)
+          <div className="font-stamp px-3 py-0.5 bg-[#9f1239] border border-[#f5d88e]/80 text-[10px] font-bold text-[#f6ecd7] shadow-md">
+            CHALLENGE · BEAT u/{incomingChallenge.challenger}: {incomingChallenge.score} PTS (
+            {incomingChallenge.accuracy}%)
           </div>
         </div>
       )}
 
-      {/* Center Stage: Marquee + Sample Guest + Tonight's 3 Rules */}
-      <div className="relative z-10 flex flex-col sm:flex-row items-center justify-center gap-4 my-2">
+      {/* Center Stage: Stamped Guest Card + Speakeasy Marquee & Tonight's 3 Rules */}
+      <div className="relative z-10 flex flex-col sm:flex-row items-center justify-center gap-4 my-1.5">
         <div className="flex flex-col items-center">
-          <div className="bg-[#fdf6e3] rounded-2xl p-2 border-2 border-[#d4a853] shadow-[0_0_28px_rgba(212,168,83,0.28)]">
-            <GuestAvatar guest={sampleGuest} size={110} />
+          <div className="paper-stock ink-frame relative rounded-sm p-2.5 -rotate-2">
+            <div className="font-stamp text-[8px] font-black uppercase tracking-widest text-[#7c5c6e] text-center mb-0.5">
+              LINEUP #{sampleGuest.passNumber}
+            </div>
+            <GuestAvatar guest={sampleGuest} size={102} />
           </div>
-          <span className="mt-1.5 text-[11px] italic text-[#f6d58e]/90">
+          <span className="mt-2 text-[11px] italic text-[#f5d88e]/85 max-w-[180px] text-center leading-tight">
             &ldquo;{sampleGuest.quote}&rdquo;
           </span>
         </div>
 
         <div className="flex flex-col items-center sm:items-start text-center sm:text-left max-w-xs">
-          <h1 className="text-2xl sm:text-3xl font-black tracking-[0.14em] text-[#f6d58e] drop-shadow-[0_2px_12px_rgba(255,46,99,0.45)]">
+          <div className="font-stamp text-[9px] uppercase tracking-[0.28em] text-[#d4a853]">
+            MIDNIGHT DOOR DUTY
+          </div>
+          <h1 className="font-marquee text-2xl sm:text-3xl font-black text-[#f5d88e] leading-none mt-0.5 drop-shadow-[0_2px_10px_rgba(185,28,60,0.45)]">
             VELVET ROPE
           </h1>
-          <div className="text-xs font-semibold text-rose-200/90 mb-2">{club.clubName}</div>
+          <div className="text-xs font-semibold text-rose-200/90 mt-0.5 mb-2.5 italic">
+            {club.clubName}
+          </div>
 
-          {/* Tonight's 3 Rules Mini Clipboard */}
-          <div className="w-full flex flex-wrap sm:flex-col gap-1.5 justify-center">
+          {/* Tonight's 3 Rules Mini Door List */}
+          <div className="w-full flex flex-col gap-1">
             {club.rules.map((r) => (
               <div
                 key={r.id}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1.5 ${
+                className={`px-2.5 py-1 text-[11px] font-bold border-l-2 flex items-center justify-between gap-2 ${
                   r.kind === 'vip'
-                    ? 'bg-amber-400/20 border-amber-300/60 text-amber-200'
-                    : 'bg-white/10 border-white/15 text-[#fdf6e3]'
+                    ? 'bg-amber-400/15 border-amber-300 text-amber-100'
+                    : r.kind === 'ban'
+                      ? 'bg-rose-950/65 border-rose-400 text-rose-100'
+                      : 'bg-[#210d19]/80 border-[#d4a853]/70 text-[#f6ecd7]'
                 }`}
               >
-                <span>{r.icon}</span>
-                <span>{r.shortLabel}</span>
+                <span className="flex items-center gap-1.5">
+                  <span>{r.icon}</span>
+                  <span>{r.shortLabel}</span>
+                </span>
+                <span className="font-stamp text-[9px] opacity-75">{RULE_TAG[r.kind]}</span>
               </div>
             ))}
           </div>
         </div>
       </div>
 
-      {/* Bottom Velvet Rope Divider + CTA */}
+      {/* Bottom Draped Velvet Rope + Brass Plate CTA */}
       <div className="relative z-10 flex flex-col items-center gap-1.5">
-        <div className="w-full h-1.5 rounded-full bg-gradient-to-r from-[#d4a853] via-[#ff2e63] to-[#d4a853] opacity-80" />
+        <VelvetRopeDivider className="max-w-sm" />
         <button
           onClick={(e) => {
             void telemetry
@@ -166,19 +188,21 @@ export const Splash = () => {
               })
               .catch(() => {});
             try {
-              void requestExpandedMode(e.nativeEvent, 'game');
+              void Promise.resolve(requestExpandedMode(e.nativeEvent, 'game')).catch(() => {
+                window.location.href = '/game.html';
+              });
             } catch {
               window.location.href = '/game.html';
             }
           }}
-          className="px-8 py-2.5 rounded-full font-black text-sm tracking-wider uppercase text-[#180914] bg-gradient-to-r from-[#f6d58e] via-[#d4a853] to-[#f6d58e] hover:brightness-110 shadow-[0_0_24px_rgba(212,168,83,0.5)] active:scale-95 transition cursor-pointer"
+          className="px-8 py-2.5 rounded-sm font-stamp font-black text-xs sm:text-sm uppercase text-[#1a0d14] bg-gradient-to-b from-[#f7e1a0] via-[#d4a853] to-[#b58732] hover:brightness-110 border border-[#fef3c7]/70 shadow-[0_6px_22px_rgba(212,168,83,0.42)] active:translate-y-0.5 transition cursor-pointer"
         >
           {init?.progress.played
-            ? `BEAT YOUR SHIFT (${init.progress.bestScore} pts) →`
-            : 'TAKE THE DOOR (45s) →'}
+            ? `BEAT YOUR SHIFT (${init.progress.bestScore} PTS) →`
+            : 'OPEN CLIPBOARD & PLAY (45s) →'}
         </button>
-        <div className="text-[10px] font-semibold text-[#f6d58e]/80 tracking-wide">
-          🎭 Real Redditors in Line • 📻 Mid-Shift Twist • 💵 Shady Bribes
+        <div className="font-stamp text-[9px] text-[#f5d88e]/70 uppercase tracking-[0.16em]">
+          RULES BRIEF · 45s SHIFT · MID-SHIFT TWIST
         </div>
       </div>
     </div>
