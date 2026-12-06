@@ -41,7 +41,7 @@ export const BAN_RULES: Record<BanRuleId, RuleDescriptor> = {
   'no-shades': {
     id: 'no-shades',
     kind: 'ban',
-    icon: '🕶️',
+    icon: '😎',
     shortLabel: 'NO SHADES',
     detail: 'Bounce anyone wearing sunglasses',
   },
@@ -56,8 +56,8 @@ export const BAN_RULES: Record<BanRuleId, RuleDescriptor> = {
     id: 'no-green-shirts',
     kind: 'ban',
     icon: '🟢',
-    shortLabel: 'NO GREEN',
-    detail: 'Bounce anyone wearing an emerald green shirt',
+    shortLabel: 'NO GREEN SHIRT',
+    detail: 'Bounce anyone wearing a green shirt',
   },
   'no-mustaches': {
     id: 'no-mustaches',
@@ -272,7 +272,7 @@ function checkBanRule(
     return `${prefix}Wearing a ${guest.hat} (No Hats!)`;
   }
   if (banRule === 'no-shades' && guest.glasses === 'shades') {
-    return `${prefix}Wearing 🕶️ sunglasses (Banned!)`;
+    return `${prefix}Wearing 😎 sunglasses (Banned!)`;
   }
   if (banRule === 'no-robots' && guest.species === 'robot') {
     return `${prefix}Robot guest (No Robots tonight!)`;
@@ -329,7 +329,7 @@ export function evaluateGuest(
     return { expected: 'vip', reason: 'Carrying 🦆 = Instant VIP!' };
   }
   if (vipRule === 'vip-cat-shades' && guest.species === 'cat' && guest.glasses === 'shades') {
-    return { expected: 'vip', reason: 'Cool Cat in 🕶️ = Instant VIP!' };
+    return { expected: 'vip', reason: 'Cool Cat in 😎 = Instant VIP!' };
   }
   if (vipRule === 'vip-espresso' && guest.item === 'espresso') {
     return { expected: 'vip', reason: 'Holding ☕ = Instant VIP!' };
@@ -369,6 +369,44 @@ export function evaluateGuest(
   return { expected: 'admit', reason: 'All rules passed — Admit!' };
 }
 
+function forceBanViolation(
+  banRule: BanRuleId,
+  state: {
+    hat: Hat;
+    glasses: Glasses;
+    species: Species;
+    shirt: ShirtColor;
+    mustache: boolean;
+    item: HeldItem;
+  }
+) {
+  if (banRule === 'no-hats' && state.hat === 'none') state.hat = 'tophat';
+  if (banRule === 'no-shades') state.glasses = 'shades';
+  if (banRule === 'no-robots') state.species = 'robot';
+  if (banRule === 'no-green-shirts') state.shirt = 'emerald';
+  if (banRule === 'no-mustaches') state.mustache = true;
+  if (banRule === 'no-pizza') state.item = 'pizza';
+}
+
+function clearVipTrigger(
+  vipRule: VipRuleId,
+  state: {
+    hat: Hat;
+    glasses: Glasses;
+    species: Species;
+    item: HeldItem;
+  }
+) {
+  if (vipRule === 'vip-banana' && state.item === 'banana') state.item = 'none';
+  if (vipRule === 'vip-snoo' && state.species === 'snoo') state.species = 'human';
+  if (vipRule === 'vip-crown' && state.hat === 'crown') state.hat = 'none';
+  if (vipRule === 'vip-duck-item' && state.item === 'duck') state.item = 'none';
+  if (vipRule === 'vip-cat-shades' && state.species === 'cat' && state.glasses === 'shades') {
+    state.species = 'human';
+  }
+  if (vipRule === 'vip-espresso' && state.item === 'espresso') state.item = 'none';
+}
+
 export function buildGuestQueue(
   seedKey: string,
   banRule: BanRuleId,
@@ -388,19 +426,30 @@ export function buildGuestQueue(
   const allTiers: PassTier[] = ['paper', 'silver', 'gold'];
 
   const guests: Guest[] = [];
+  const twistShowcaseSlots = new Set([TWIST_AT_INDEX, TWIST_AT_INDEX + 3, TWIST_AT_INDEX + 7]);
 
   for (let i = 0; i < count; i++) {
     const activeTwist = i >= TWIST_AT_INDEX ? twistBanRule : undefined;
     const isBribeSlot = BRIBE_SLOTS.has(i);
-    // Balance the deck: ~42% admit, ~38% bounce, ~20% vip (or forced bounce on bribe slots!)
+    const isTwistShowcase = Boolean(activeTwist) && twistShowcaseSlots.has(i) && !isBribeSlot;
+
+    // Gentle First-3 Onboarding Ramp: #1 Clean Admit -> #2 Visual Ban Bounce -> #3 Clear VIP (+2s!)
+    // Thereafter balanced ~42% admit, ~38% bounce, ~20% vip (with guaranteed Twist checks & Bribe slots)
     const targetRoll = rand();
-    const target: Decision = isBribeSlot
-      ? 'bounce'
-      : targetRoll < 0.42
+    const target: Decision =
+      i === 0
         ? 'admit'
-        : targetRoll < 0.8
+        : i === 1
           ? 'bounce'
-          : 'vip';
+          : i === 2
+            ? 'vip'
+            : isBribeSlot || isTwistShowcase
+              ? 'bounce'
+              : targetRoll < 0.42
+                ? 'admit'
+                : targetRoll < 0.8
+                  ? 'bounce'
+                  : 'vip';
 
     let chosen: Guest | null = null;
     for (let tries = 0; tries < 30; tries++) {
@@ -416,6 +465,14 @@ export function buildGuestQueue(
       let passYear: 2025 | 2026 = rand() < 0.25 ? 2025 : 2026;
       let passTier = pick(allTiers);
 
+      const makePassClean = () => {
+        if (passRule === 'even-pass' && passNumber % 2 !== 0) passNumber += 1;
+        if (passRule === 'odd-pass' && passNumber % 2 === 0) passNumber += 1;
+        if (passRule === 'pass-over-50' && passNumber < 50) passNumber = 50 + (passNumber % 45);
+        if (passRule === 'no-expired') passYear = 2026;
+        if (passRule === 'gold-or-silver' && passTier === 'paper') passTier = 'gold';
+      };
+
       // Nudge attributes toward target so we always get a rich, juicy mix
       if (target === 'vip') {
         if (vipRule === 'vip-banana') attrs.item = 'banana';
@@ -427,13 +484,23 @@ export function buildGuestQueue(
           attrs.glasses = 'shades';
         } else if (vipRule === 'vip-espresso') attrs.item = 'espresso';
       } else if (target === 'admit') {
+        clearVipTrigger(vipRule, attrs);
         clearBanViolation(banRule, attrs);
         if (activeTwist) clearBanViolation(activeTwist, attrs);
-        if (passRule === 'even-pass' && passNumber % 2 !== 0) passNumber += 1;
-        if (passRule === 'odd-pass' && passNumber % 2 === 0) passNumber += 1;
-        if (passRule === 'pass-over-50' && passNumber < 50) passNumber = 50 + (passNumber % 45);
-        if (passRule === 'no-expired') passYear = 2026;
-        if (passRule === 'gold-or-silver' && passTier === 'paper') passTier = 'gold';
+        makePassClean();
+      } else if (i === 1) {
+        // Guest #2 onboarding: clean pass, clearly breaks tonight's visual Ban rule!
+        clearVipTrigger(vipRule, attrs);
+        makePassClean();
+        forceBanViolation(banRule, attrs);
+        clearVipTrigger(vipRule, attrs);
+      } else if (isTwistShowcase && activeTwist) {
+        // Guarantee the new Walkie-Talkie 4th rule actually tests the player right after Guest #11!
+        clearVipTrigger(vipRule, attrs);
+        clearBanViolation(banRule, attrs);
+        makePassClean();
+        forceBanViolation(activeTwist, attrs);
+        clearVipTrigger(vipRule, attrs);
       } else if (isBribeSlot && tries === 0) {
         // Ensure bribe guest clearly breaks a rule (never paper-ambiguous)
         passYear = 2025;

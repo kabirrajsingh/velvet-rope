@@ -56,7 +56,7 @@ import type {
   VipRuleId,
 } from '../shared/types';
 import { clubAudio } from './audio';
-import { BrassClipboardClip, VelvetRopeDivider } from './ClubDecor';
+import { BrassClipboardClip } from './ClubDecor';
 import { GuestAvatar } from './GuestAvatar';
 
 type ViewMode = 'briefing' | 'playing' | 'debrief' | 'archive' | 'host' | 'crash';
@@ -178,6 +178,7 @@ export const App = () => {
   const [liveScore, setLiveScore] = useState(0);
   const [streak, setStreak] = useState(0);
   const [twistBanner, setTwistBanner] = useState(false);
+  const [twistCanDismiss, setTwistCanDismiss] = useState(false);
   const [flyingOut, setFlyingOut] = useState<{
     x: number;
     rot: number;
@@ -220,6 +221,7 @@ export const App = () => {
   const journeyActiveRef = useRef(false);
   const flyTimerRef = useRef<number | null>(null);
   const twistTimerRef = useRef<number | null>(null);
+  const twistDismissTimerRef = useRef<number | null>(null);
   const shiftSeqRef = useRef(0);
   const nightSeqRef = useRef(0);
 
@@ -253,6 +255,10 @@ export const App = () => {
     if (twistTimerRef.current !== null) {
       window.clearTimeout(twistTimerRef.current);
       twistTimerRef.current = null;
+    }
+    if (twistDismissTimerRef.current !== null) {
+      window.clearTimeout(twistDismissTimerRef.current);
+      twistDismissTimerRef.current = null;
     }
   }, []);
 
@@ -349,6 +355,7 @@ export const App = () => {
       clearShiftTimers();
       setFlyingOut(null);
       setTwistBanner(false);
+      setTwistCanDismiss(false);
       clubAudio.playBell();
 
       const shiftSeq = shiftSeqRef.current;
@@ -466,6 +473,7 @@ export const App = () => {
     setStreak(0);
     setFeedback(null);
     setTwistBanner(false);
+    setTwistCanDismiss(false);
     setFlyingOut(null);
     setShiftResult(null);
     setDecisionLog([]);
@@ -478,7 +486,21 @@ export const App = () => {
     void telemetry.startJourney().catch(() => {});
   }, [clearShiftTimers]);
 
-  // 45-second countdown timer (pauses cleanly during 2.0s Walkie-Talkie Twist callout!)
+  const dismissTwistEarly = useCallback(() => {
+    if (!twistBanner || !twistCanDismiss) return;
+    if (twistTimerRef.current !== null) {
+      window.clearTimeout(twistTimerRef.current);
+      twistTimerRef.current = null;
+    }
+    if (twistDismissTimerRef.current !== null) {
+      window.clearTimeout(twistDismissTimerRef.current);
+      twistDismissTimerRef.current = null;
+    }
+    setTwistBanner(false);
+    setTwistCanDismiss(false);
+  }, [twistBanner, twistCanDismiss]);
+
+  // 45-second countdown timer (pauses cleanly during 2.4s Walkie-Talkie Twist callout!)
   useEffect(() => {
     if (view !== 'playing' || twistBanner) return;
     const id = window.setInterval(() => {
@@ -608,17 +630,26 @@ export const App = () => {
         if (nextIdx === activeClub.twistAtIndex) {
           clubAudio.playRadioTwist();
           setTwistBanner(true);
+          setTwistCanDismiss(false);
           if (journeyActiveRef.current) {
             void telemetry.progress({ progress: 0.75, action: 'radio_twist' }).catch(() => {});
           }
           if (twistTimerRef.current !== null) {
             window.clearTimeout(twistTimerRef.current);
           }
+          if (twistDismissTimerRef.current !== null) {
+            window.clearTimeout(twistDismissTimerRef.current);
+          }
+          twistDismissTimerRef.current = window.setTimeout(() => {
+            twistDismissTimerRef.current = null;
+            if (!finishedRef.current) setTwistCanDismiss(true);
+          }, 550);
           twistTimerRef.current = window.setTimeout(() => {
             twistTimerRef.current = null;
             if (finishedRef.current) return;
             setTwistBanner(false);
-          }, 2000);
+            setTwistCanDismiss(false);
+          }, 2400);
         }
       }, 135);
     },
@@ -644,6 +675,13 @@ export const App = () => {
     if (view !== 'playing') return;
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (twistBanner) {
+        if (twistCanDismiss && (e.key === ' ' || e.key === 'Enter')) {
+          e.preventDefault();
+          dismissTwistEarly();
+        }
+        return;
+      }
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
         e.preventDefault();
         handleDecision('bounce');
@@ -660,7 +698,7 @@ export const App = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view, init, handleDecision, startShift]);
+  }, [view, init, handleDecision, startShift, twistBanner, twistCanDismiss, dismissTwistEarly]);
 
   // Pointer swipe handlers
   const onCardPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -1112,36 +1150,35 @@ export const App = () => {
       {/* MAIN CONTENT */}
       <main
         className={`relative flex-1 flex flex-col items-center px-3 overflow-y-auto ${
-          view === 'playing' ? 'py-1.5' : 'pt-6 pb-4'
+          view === 'playing' ? 'py-1.5' : 'pt-4 pb-3'
         }`}
       >
-        {/* VIEW 1: PRE-SHIFT BOUNCER'S CLIPBOARD (RULES BRIEF BEFORE 45s CLOCK STARTS) */}
+        {/* VIEW 1: PRE-SHIFT BOUNCER'S CLIPBOARD (COMPACT ABOVE-THE-FOLD ON MOBILE & DESKTOP) */}
         {view === 'briefing' && (
-          <div className="paper-stock ink-frame relative w-full max-w-md rounded-sm text-[#1a0d14] px-5 pt-6 pb-4 my-auto flex flex-col gap-3">
+          <div className="paper-stock ink-frame relative w-full max-w-md rounded-sm text-[#1a0d14] px-4 pt-5 pb-3.5 my-auto flex flex-col gap-2">
             <BrassClipboardClip />
 
             {incomingChallenge && (
-              <div className="font-stamp px-3 py-1.5 rounded-sm bg-[#9f1239] border border-[#f5d88e]/70 text-[#f6ecd7] text-[11px] font-bold text-center">
+              <div className="font-stamp px-2.5 py-1 rounded-sm bg-[#9f1239] border border-[#f5d88e]/70 text-[#f6ecd7] text-[10px] font-bold text-center">
                 CHALLENGE · BEAT u/{incomingChallenge.challenger}: {incomingChallenge.score} PTS (
                 {incomingChallenge.accuracy}%)
               </div>
             )}
 
-            {/* Club Dispatch Masthead */}
-            <div className="text-center border-b-2 border-[#2b1620]/20 pb-2.5">
-              <div className="font-stamp text-[10px] font-black uppercase tracking-[0.22em] text-[#8c2d19]">
+            {/* Club Dispatch Masthead (Compact 2-line + 1-row pill strip) */}
+            <div className="text-center border-b-2 border-[#2b1620]/20 pb-2">
+              <div className="font-stamp text-[10px] font-black uppercase tracking-[0.2em] text-[#8c2d19]">
                 {init.mode === 'custom'
                   ? 'CUSTOM DOOR DISPATCH'
                   : `NIGHT #${activeClub.nightNumber} · ${formatDisplayDate(activeClub.date)}`}
               </div>
-              <h2 className="font-marquee text-2xl font-black text-[#1a0d14] leading-tight mt-0.5">
+              <h2 className="font-marquee text-xl sm:text-2xl font-black text-[#1a0d14] leading-tight mt-0.5">
                 {activeClub.clubName}
               </h2>
-              <p className="text-[11px] text-[#5a424f] italic mt-0.5">{activeClub.tagline}</p>
-              <div className="mt-1.5 flex items-center justify-center gap-1.5 flex-wrap">
+              <div className="mt-1 flex items-center justify-center gap-1.5 flex-wrap">
                 {activeClub.votedByCommunity && (
                   <span className="font-stamp px-2 py-0.5 rounded-sm bg-emerald-900/10 border border-emerald-700/50 text-[9px] font-black text-emerald-950 uppercase">
-                    VOTED BY r/{init.subredditName ?? 'COMMUNITY'}
+                    🗳️ VOTED RULE
                   </span>
                 )}
                 <span className="font-stamp px-2 py-0.5 rounded-sm bg-[#8c6623]/15 border border-[#8c6623]/45 text-[9px] font-black text-[#4a3208] uppercase">
@@ -1155,10 +1192,10 @@ export const App = () => {
               </div>
             </div>
 
-            {/* Section 1: Tonight's 3 Active Rules */}
+            {/* Section 1: Tonight's 3 Active Rules (Scannable 2-Line Rows) */}
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between">
-                <span className="font-stamp text-[10px] font-black uppercase tracking-[0.18em] text-[#5a424f]">
+                <span className="font-stamp text-[10px] font-black uppercase tracking-[0.16em] text-[#5a424f]">
                   TONIGHT&apos;S 3 RULES
                 </span>
                 <span className="font-stamp text-[9px] font-bold uppercase text-[#8c2d19]">
@@ -1166,86 +1203,66 @@ export const App = () => {
                 </span>
               </div>
 
-              {activeClub.rules.map((r, i) => {
-                const roleLabel =
-                  r.kind === 'ban'
-                    ? '01 · DRESS CODE BAN'
-                    : r.kind === 'pass'
-                      ? '02 · PASS CHECK'
-                      : '03 · VIP OVERRIDE';
-                return (
-                  <div
-                    key={r.id}
-                    className={`px-3 py-2 rounded-sm border-l-4 flex items-center gap-3 ${
-                      r.kind === 'vip'
-                        ? 'bg-amber-200/55 border-amber-700'
-                        : r.kind === 'ban'
-                          ? 'bg-rose-900/10 border-[#b91c3c]'
-                          : 'bg-sky-900/10 border-sky-800'
-                    }`}
-                  >
-                    <span className="text-xl shrink-0" aria-hidden="true">
-                      {r.icon}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-stamp text-[9px] font-black uppercase tracking-wider text-[#5a424f]">
-                          {roleLabel || `0${i + 1}`}
-                        </span>
-                        {r.kind === 'vip' && (
-                          <span className="font-stamp text-[8px] font-black px-1.5 py-0.5 bg-amber-800 text-amber-100 rounded-sm">
-                            BEATS BANS · +2s
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs font-black tracking-wide text-[#1a0d14] leading-snug">
+              {activeClub.rules.map((r) => (
+                <div
+                  key={r.id}
+                  className={`px-2.5 py-1.5 rounded-sm border-l-4 flex items-center gap-2.5 ${
+                    r.kind === 'vip'
+                      ? 'bg-amber-200/55 border-amber-700'
+                      : r.kind === 'ban'
+                        ? 'bg-rose-900/10 border-[#b91c3c]'
+                        : 'bg-sky-900/10 border-sky-800'
+                  }`}
+                >
+                  <span className="text-lg shrink-0" aria-hidden="true">
+                    {r.icon}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-black tracking-wide text-[#1a0d14] leading-tight">
                         {r.shortLabel}
-                      </div>
-                      <div className="text-[11px] text-[#4a3442] leading-tight">{r.detail}</div>
+                      </span>
+                      <span
+                        className={`font-stamp text-[8px] font-black px-1.5 py-0.5 rounded-sm shrink-0 ${
+                          r.kind === 'vip'
+                            ? 'bg-amber-800 text-amber-100'
+                            : r.kind === 'ban'
+                              ? 'bg-[#b91c3c]/15 text-[#9f1239]'
+                              : 'bg-sky-900/15 text-sky-950'
+                        }`}
+                      >
+                        {r.kind === 'vip' ? 'BEATS BANS · +2s' : r.kind === 'ban' ? 'BAN' : 'PASS'}
+                      </span>
                     </div>
+                    <div className="text-[11px] text-[#4a3442] leading-tight mt-0.5">{r.detail}</div>
                   </div>
-                );
-              })}
+                </div>
+              ))}
             </div>
 
-            {/* Section 2: How to Stamp / The 3 Swipes */}
-            <div className="pt-2 border-t border-dashed border-[#2b1620]/30">
-              <div className="font-stamp text-[10px] font-black uppercase tracking-[0.18em] text-[#5a424f] mb-1.5">
-                HOW TO WORK THE DOOR (SWIPE OR KEYS)
-              </div>
+            {/* Section 2: Compact 3-Swipe Strip */}
+            <div className="pt-1.5 border-t border-dashed border-[#2b1620]/25">
               <div className="grid grid-cols-3 gap-1.5 text-center">
-                <div className="px-2 py-1.5 rounded-sm bg-rose-900/10 border border-[#b91c3c]/45">
-                  <div className="font-stamp text-[11px] font-black text-[#9f1239]">← BOUNCE</div>
-                  <div className="text-[10px] text-[#4a3442] leading-tight mt-0.5">
-                    Breaks Ban or Pass
-                  </div>
+                <div className="px-1.5 py-1 rounded-sm bg-rose-900/10 border border-[#b91c3c]/45">
+                  <div className="font-stamp text-[10px] font-black text-[#9f1239]">← BOUNCE</div>
+                  <div className="text-[9px] text-[#4a3442] leading-tight">Breaks Rule</div>
                 </div>
-                <div className="px-2 py-1.5 rounded-sm bg-amber-500/20 border border-amber-700/55">
-                  <div className="font-stamp text-[11px] font-black text-amber-950">↑ VIP +2s</div>
-                  <div className="text-[10px] text-[#4a3442] leading-tight mt-0.5">
-                    Matches VIP Rule
-                  </div>
+                <div className="px-1.5 py-1 rounded-sm bg-amber-500/20 border border-amber-700/55">
+                  <div className="font-stamp text-[10px] font-black text-amber-950">↑ VIP +2s</div>
+                  <div className="text-[9px] text-[#4a3442] leading-tight">VIP Override</div>
                 </div>
-                <div className="px-2 py-1.5 rounded-sm bg-emerald-900/10 border border-emerald-700/45">
-                  <div className="font-stamp text-[11px] font-black text-emerald-900">→ ADMIT</div>
-                  <div className="text-[10px] text-[#4a3442] leading-tight mt-0.5">
-                    Clean &amp; Valid Pass
-                  </div>
+                <div className="px-1.5 py-1 rounded-sm bg-emerald-900/10 border border-emerald-700/45">
+                  <div className="font-stamp text-[10px] font-black text-emerald-900">→ ADMIT</div>
+                  <div className="text-[9px] text-[#4a3442] leading-tight">Clean Pass</div>
                 </div>
-              </div>
-              <div className="mt-2 text-[10px] text-[#5a424f] text-center font-medium">
-                Mid-shift radio calls in a <b className="text-[#1a0d14]">4th rule</b> at Guest #11.
-                Shady bribes pay big—unless it&apos;s an inspector.
               </div>
             </div>
-
-            <VelvetRopeDivider />
 
             <button
               onClick={startShift}
-              className="w-full py-3 rounded-sm font-stamp font-black text-sm tracking-[0.16em] uppercase text-[#f6ecd7] bg-gradient-to-b from-[#be123c] to-[#881337] hover:brightness-110 border-2 border-[#4c0519] shadow-[0_5px_0_#4c0519,0_10px_24px_rgba(0,0,0,0.35)] active:translate-y-0.5 active:shadow-[0_2px_0_#4c0519] transition cursor-pointer"
+              className="mt-0.5 w-full py-2.5 rounded-sm font-stamp font-black text-sm tracking-[0.16em] uppercase text-[#f6ecd7] bg-gradient-to-b from-[#be123c] to-[#881337] hover:brightness-110 border-2 border-[#4c0519] shadow-[0_4px_0_#4c0519,0_8px_20px_rgba(0,0,0,0.32)] active:translate-y-0.5 active:shadow-[0_2px_0_#4c0519] transition cursor-pointer"
             >
-              OPEN THE ROPE (45s)
+              OPEN THE ROPE (45s) →
             </button>
           </div>
         )}
@@ -1287,16 +1304,19 @@ export const App = () => {
                   <div
                     role="alert"
                     aria-live="assertive"
-                    className="animate-twist-in absolute -inset-1 z-40 rounded-sm bg-[#12060d]/95 backdrop-blur-[2px] border-2 border-[#f5d88e] shadow-[0_0_40px_rgba(190,18,60,0.72),0_0_18px_rgba(212,168,83,0.45)] py-3 px-4 flex flex-col items-center justify-center text-center gap-1"
+                    onClick={dismissTwistEarly}
+                    className={`animate-twist-in absolute -inset-1 z-40 rounded-sm bg-[#12060d]/95 backdrop-blur-[2px] border-2 border-[#f5d88e] shadow-[0_0_40px_rgba(190,18,60,0.72),0_0_18px_rgba(212,168,83,0.45)] py-3 px-4 flex flex-col items-center justify-center text-center gap-1 ${
+                      twistCanDismiss ? 'cursor-pointer' : ''
+                    }`}
                   >
                     <span className="font-stamp px-2.5 py-0.5 rounded-sm bg-[#f5d88e] text-[#1a0d14] text-[10px] font-black uppercase tracking-[0.18em] shadow">
                       ⏸ CLOCK PAUSED
                     </span>
                     <div className="font-stamp text-[10px] font-black uppercase tracking-[0.15em] text-rose-300 mt-0.5">
-                      📻 OWNER ON WALKIE-TALKIE · NEW 4TH RULE ADDED!
+                      📻 OWNER ON WALKIE-TALKIE · NEW 4TH RULE!
                     </div>
                     <div
-                      className="text-4xl leading-none my-1 drop-shadow-[0_2px_10px_rgba(245,216,142,0.45)]"
+                      className="w-12 h-12 my-1 rounded-full bg-[#f6ecd7] border-2 border-[#f5d88e] shadow-lg flex items-center justify-center text-2xl leading-none"
                       aria-hidden="true"
                     >
                       {activeClub.twistRule.icon}
@@ -1307,9 +1327,14 @@ export const App = () => {
                     <div className="text-xs font-semibold text-[#f6ecd7]/90 max-w-[260px] leading-snug">
                       {activeClub.twistRule.detail}
                     </div>
-                    <div className="mt-1.5 w-40 h-1 rounded-full bg-[#360f23] overflow-hidden border border-[#d4a853]/40">
+                    <div className="mt-1 w-40 h-1 rounded-full bg-[#360f23] overflow-hidden border border-[#d4a853]/40">
                       <div className="h-full bg-gradient-to-r from-[#be123c] via-[#f5d88e] to-[#be123c] animate-twist-bar" />
                     </div>
+                    {twistCanDismiss && (
+                      <div className="font-stamp text-[9px] text-[#f5d88e]/75 uppercase tracking-wider mt-0.5">
+                        Tap to resume
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1586,18 +1611,22 @@ export const App = () => {
               </div>
             )}
 
-            {/* Crowd Highlights (Trickster & Bribe Watch) */}
+            {/* Crowd Highlights (Compact Single-Row Grid when both present) */}
             {(init.hardestGuest || init.bribeStat) && (
-              <div className="flex flex-col gap-1">
+              <div
+                className={`grid gap-1 ${
+                  init.hardestGuest && init.bribeStat ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'
+                }`}
+              >
                 {init.hardestGuest && (
-                  <div className="px-2.5 py-1 rounded-sm bg-rose-100/90 border border-rose-300/80 text-[11px] text-rose-950 font-semibold text-center">
-                    🎭 <b>{init.hardestGuest.name}</b> fooled <b>{init.hardestGuest.failPct}%</b> of bouncers tonight
+                  <div className="px-2 py-1 rounded-sm bg-rose-100/90 border border-rose-300/80 text-[10px] text-rose-950 font-semibold text-center leading-snug">
+                    🎭 <b>{init.hardestGuest.name}</b> fooled <b>{init.hardestGuest.failPct}%</b>
                   </div>
                 )}
                 {init.bribeStat && (
-                  <div className="px-2.5 py-1 rounded-sm bg-amber-100/90 border border-amber-300/80 text-[11px] text-amber-950 font-semibold text-center">
-                    💵 <b>{init.bribeStat.tookPct}%</b> took <b>{init.bribeStat.guestName}&apos;s</b> bribe (
-                    {init.bribeStat.outcome === 'cash' ? '💰 Paid!' : '🚨 Busted!'})
+                  <div className="px-2 py-1 rounded-sm bg-amber-100/90 border border-amber-300/80 text-[10px] text-amber-950 font-semibold text-center leading-snug">
+                    💵 <b>{init.bribeStat.tookPct}%</b> took bribe (
+                    {init.bribeStat.outcome === 'cash' ? '💰 Paid' : '🚨 Busted'})
                   </div>
                 )}
               </div>

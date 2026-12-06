@@ -125,17 +125,45 @@ export const GuestAvatar = ({ guest, size = 148 }: { guest: Guest; size?: number
           </>
         )}
 
+        {/* Duck head feather tuft when hatless */}
+        {guest.species === 'duck' && guest.hat === 'none' && (
+          <path
+            d="M 74 42 Q 77 25 84 35 Q 89 24 91 42"
+            fill="#facc15"
+            stroke="#1e1019"
+            strokeWidth="2.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+
         {/* Duck bill or mouth */}
         {guest.species === 'duck' ? (
-          <ellipse cx="80" cy="87" rx="14" ry="7" fill="#f97316" stroke="#1e1019" strokeWidth="2.5" />
+          <>
+            <ellipse
+              cx="80"
+              cy="91"
+              rx="18"
+              ry="8.5"
+              fill="#f97316"
+              stroke="#1e1019"
+              strokeWidth="2.8"
+            />
+            <circle cx="74" cy="89" r="1.6" fill="#7c2d12" />
+            <circle cx="86" cy="89" r="1.6" fill="#7c2d12" />
+          </>
         ) : (
           <path d="M 68 89 Q 80 97 92 89" fill="none" stroke="#1e1019" strokeWidth="3" strokeLinecap="round" />
         )}
 
-        {/* Mustache */}
+        {/* Mustache (lifted slightly on ducks so the orange bill stays unmistakable!) */}
         {guest.mustache && (
           <path
-            d="M 55 86 Q 68 77 80 84 Q 92 77 105 86 Q 94 92 80 87 Q 66 92 55 86 Z"
+            d={
+              guest.species === 'duck'
+                ? 'M 58 80 Q 69 73 80 79 Q 91 73 102 80 Q 92 85 80 81 Q 68 85 58 80 Z'
+                : 'M 55 86 Q 68 77 80 84 Q 92 77 105 86 Q 94 92 80 87 Q 66 92 55 86 Z'
+            }
             fill="#291712"
             stroke="#1e1019"
             strokeWidth="1.5"
