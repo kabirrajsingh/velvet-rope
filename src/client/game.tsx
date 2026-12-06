@@ -68,6 +68,17 @@ const BLUFF_PRESETS = [
   'I brought fresh bananas for the VIP booth!',
 ];
 
+type ShiftDecisionLogEntry = {
+  index: number;
+  guestName: string;
+  quote: string;
+  chosen: Decision;
+  expected: Decision;
+  reason: string;
+  stamp: StampKind;
+  bribeOffer?: number | undefined;
+};
+
 const STAMP_EMOJI: Record<StampKind, string> = {
   admit: '🟩',
   bounce: '🟥',
@@ -76,6 +87,29 @@ const STAMP_EMOJI: Record<StampKind, string> = {
   busted: '🚨',
   miss: '❌',
 };
+
+function formatExpectedAction(expected: Decision): string {
+  if (expected === 'vip') return 'Swipe Up (VIP)';
+  if (expected === 'bounce') return 'Bounce';
+  return 'Admit';
+}
+
+function formatStampCallout(entry: ShiftDecisionLogEntry): string {
+  if (entry.stamp === 'busted') {
+    return `Undercover Inspector bust! (${entry.reason} → should ${formatExpectedAction(entry.expected)})`;
+  }
+  if (entry.stamp === 'bribe') {
+    return `Shady bribe paid +${entry.bribeOffer ?? 350} pts!`;
+  }
+  const coreReason =
+    entry.expected === 'admit' ? 'Clean pass' : entry.reason.replace(/\s*—\s*Admit!$/, '');
+  if (entry.stamp === 'miss') {
+    return `${coreReason} → should ${formatExpectedAction(entry.expected)}`;
+  }
+  const doneLabel =
+    entry.stamp === 'vip' ? 'VIP ✓' : entry.stamp === 'bounce' ? 'Bounced ✓' : 'Admitted ✓';
+  return `${coreReason} (${doneLabel})`;
+}
 
 function clampPassNumber(raw: string): number {
   const parsed = Number.parseInt(raw, 10);
@@ -158,6 +192,8 @@ export const App = () => {
   } | null>(null);
   const [shaking, setShaking] = useState(false);
   const [shiftResult, setShiftResult] = useState<ShiftResult | null>(null);
+  const [decisionLog, setDecisionLog] = useState<ShiftDecisionLogEntry[]>([]);
+  const [selectedStampIdx, setSelectedStampIdx] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
@@ -258,6 +294,8 @@ export const App = () => {
       const qs = date ? `?date=${encodeURIComponent(date)}` : '';
       setPostedComment(false);
       setShiftResult(null);
+      setDecisionLog([]);
+      setSelectedStampIdx(null);
       setDebriefTab('community');
       try {
         const res = await fetch(`/api/init${qs}`);
@@ -316,6 +354,32 @@ export const App = () => {
       const shiftSeq = shiftSeqRef.current;
       const nightSeq = nightSeqRef.current;
       const localRes = scoreShift(activeClub.guests, finalDecisions);
+      const count = Math.min(activeClub.guests.length, finalDecisions.length);
+      const log: ShiftDecisionLogEntry[] = [];
+      for (let i = 0; i < count; i++) {
+        const g = activeClub.guests[i]!;
+        const chosen = finalDecisions[i]!;
+        const activeTwist = i >= activeClub.twistAtIndex ? activeClub.twistBanRule : undefined;
+        const evalRes = evaluateGuest(
+          g,
+          activeClub.banRule,
+          activeClub.passRule,
+          activeClub.vipRule,
+          activeTwist
+        );
+        log.push({
+          index: i,
+          guestName: g.name,
+          quote: g.quote,
+          chosen,
+          expected: evalRes.expected,
+          reason: evalRes.reason,
+          stamp: localRes.stamps[i] ?? 'miss',
+          ...(g.bribeOffer !== undefined ? { bribeOffer: g.bribeOffer } : {}),
+        });
+      }
+      setDecisionLog(log);
+      setSelectedStampIdx(null);
       setShiftResult(localRes);
       setView('debrief');
 
@@ -404,6 +468,8 @@ export const App = () => {
     setTwistBanner(false);
     setFlyingOut(null);
     setShiftResult(null);
+    setDecisionLog([]);
+    setSelectedStampIdx(null);
     setDragOffset({ x: 0, y: 0 });
     setIsDragging(false);
     setView('playing');
@@ -412,7 +478,7 @@ export const App = () => {
     void telemetry.startJourney().catch(() => {});
   }, [clearShiftTimers]);
 
-  // 45-second countdown timer (pauses cleanly during 1.6s Walkie-Talkie Twist callout!)
+  // 45-second countdown timer (pauses cleanly during 2.0s Walkie-Talkie Twist callout!)
   useEffect(() => {
     if (view !== 'playing' || twistBanner) return;
     const id = window.setInterval(() => {
@@ -552,7 +618,7 @@ export const App = () => {
             twistTimerRef.current = null;
             if (finishedRef.current) return;
             setTwistBanner(false);
-          }, 1600);
+          }, 2000);
         }
       }, 135);
     },
@@ -937,12 +1003,14 @@ export const App = () => {
           <div className="flex items-center gap-1.5 font-stamp text-xs font-black">
             <span
               className={`px-2.5 py-0.5 rounded-sm border ${
-                timeLeft <= 8
-                  ? 'bg-[#be123c] border-rose-200 text-white animate-pulse'
-                  : 'bg-[#220a18] border-[#d4a853]/65 text-[#f5d88e]'
+                twistBanner
+                  ? 'bg-[#4c0519] border-[#f5d88e] text-[#f5d88e]'
+                  : timeLeft <= 8
+                    ? 'bg-[#be123c] border-rose-200 text-white animate-pulse'
+                    : 'bg-[#220a18] border-[#d4a853]/65 text-[#f5d88e]'
               }`}
             >
-              {String(timeLeft).padStart(2, '0')}s
+              {twistBanner ? `⏸ ${String(timeLeft).padStart(2, '0')}s` : `${String(timeLeft).padStart(2, '0')}s`}
             </span>
             {timeDeltaBadge && (
               <span
@@ -1029,16 +1097,24 @@ export const App = () => {
             </div>
           ))}
           {twistActive && (
-            <div className="px-2.5 py-1 rounded-sm text-[11px] font-black border-2 border-fuchsia-300 bg-fuchsia-700/60 text-white flex items-center gap-1.5 shadow-md animate-pulse">
+            <div className="animate-twist-pill px-2.5 py-1 rounded-sm text-[11px] font-black border-2 border-[#f5d88e] bg-gradient-to-r from-[#881337] via-[#9f1239] to-[#7a0e25] text-[#fff8e7] flex items-center gap-1.5">
               <span>📻</span>
-              <span className="font-stamp">{activeClub.twistRule.shortLabel}</span>
+              <span>{activeClub.twistRule.icon}</span>
+              <span className="font-stamp tracking-wide">{activeClub.twistRule.shortLabel}</span>
+              <span className="font-stamp text-[8px] px-1 rounded-xs bg-[#f5d88e] text-[#1a0d14]">
+                4TH
+              </span>
             </div>
           )}
         </div>
       )}
 
       {/* MAIN CONTENT */}
-      <main className="relative flex-1 flex flex-col items-center px-3 pt-6 pb-4 overflow-y-auto">
+      <main
+        className={`relative flex-1 flex flex-col items-center px-3 overflow-y-auto ${
+          view === 'playing' ? 'py-1.5' : 'pt-6 pb-4'
+        }`}
+      >
         {/* VIEW 1: PRE-SHIFT BOUNCER'S CLIPBOARD (RULES BRIEF BEFORE 45s CLOCK STARTS) */}
         {view === 'briefing' && (
           <div className="paper-stock ink-frame relative w-full max-w-md rounded-sm text-[#1a0d14] px-5 pt-6 pb-4 my-auto flex flex-col gap-3">
@@ -1175,192 +1251,236 @@ export const App = () => {
         )}
 
         {/* VIEW 2: ACTIVE 45-SECOND SHIFT */}
-        {view === 'playing' && currentGuest && (
-          <div className="relative w-full max-w-sm my-auto flex flex-col items-center gap-3">
-            {/* Instant Feedback Stamp Strip */}
-            <div className="h-7 flex items-center justify-center">
-              {feedback && (
-                <div
-                  className={`font-stamp px-3 py-1 rounded-sm text-[11px] font-black tracking-wide shadow border ${
-                    feedback.ok
-                      ? 'bg-emerald-950/85 border-emerald-400 text-emerald-200'
-                      : 'bg-rose-950/90 border-rose-400 text-rose-100'
-                  }`}
-                >
-                  {feedback.text} <span className="ml-1 opacity-90">{feedback.points}</span>
-                </div>
-              )}
-            </div>
-
-            {/* Walkie-Talkie Mid-Shift Twist Overlay */}
-            {twistBanner && (
-              <div className="absolute inset-x-0 top-10 z-40 rounded-sm bg-[#190714] border-2 border-fuchsia-300 p-4 text-center shadow-[0_0_40px_rgba(217,70,239,0.5)]">
-                <div className="font-stamp text-[10px] font-black uppercase tracking-[0.22em] text-fuchsia-300">
-                  📻 WALKIE-TALKIE FROM THE OWNER
-                </div>
-                <div className="font-marquee text-lg font-black text-white mt-1">
-                  NEW RULE: {activeClub.twistRule.icon} {activeClub.twistRule.shortLabel}
-                </div>
-                <div className="text-xs text-fuchsia-100 mt-0.5">{activeClub.twistRule.detail}</div>
+        {view === 'playing' && currentGuest && (() => {
+          const isBribeCard = Boolean(currentGuest.bribeOffer);
+          return (
+            <div
+              className={`relative w-full max-w-sm my-auto flex flex-col items-center ${
+                isBribeCard ? 'gap-1.5' : 'gap-2'
+              }`}
+            >
+              {/* Instant Feedback Stamp Strip */}
+              <div className="h-6 flex items-center justify-center">
+                {feedback && (
+                  <div
+                    className={`font-stamp px-3 py-0.5 rounded-sm text-[11px] font-black tracking-wide shadow border ${
+                      feedback.ok
+                        ? 'bg-emerald-950/85 border-emerald-400 text-emerald-200'
+                        : 'bg-rose-950/90 border-rose-400 text-rose-100'
+                    }`}
+                  >
+                    {feedback.text} <span className="ml-1 opacity-90">{feedback.points}</span>
+                  </div>
+                )}
               </div>
-            )}
 
-            {/* Card Stack Container with Peeking Next Guest Slip Behind */}
-            <div className="relative w-full">
-              {nextGuest && (
-                <div className="pointer-events-none absolute inset-0 translate-y-2.5 scale-[0.96] rounded-sm bg-[#e5d3b0] border-2 border-[#8c6623]/55 opacity-80 flex items-end justify-center pb-2 font-stamp text-[10px] font-bold text-[#5a424f] uppercase">
-                  NEXT IN LINE: {nextGuest.name}
-                </div>
-              )}
-
-              {/* Active Swipeable Guest Dossier Card */}
-              <div
-                onPointerDown={onCardPointerDown}
-                onPointerMove={onCardPointerMove}
-                onPointerUp={onCardPointerUp}
-                onPointerCancel={onCardPointerCancel}
-                style={{
-                  transform: flyingOut
-                    ? `translate(${flyingOut.x}px, -24px) rotate(${flyingOut.rot}deg)`
-                    : `translate(${dragOffset.x}px, ${dragOffset.y * 0.6}px) rotate(${dragOffset.x * 0.06}deg)`,
-                  opacity: flyingOut ? 0.15 : 1,
-                  transition: isDragging
-                    ? 'none'
-                    : flyingOut
-                      ? 'transform 0.14s ease-in, opacity 0.14s ease-in'
-                      : 'transform 0.18s ease-out',
-                }}
-                className={`paper-stock ink-frame relative z-10 w-full rounded-sm text-[#1a0d14] p-4 cursor-grab active:cursor-grabbing touch-none ${
-                  feverActive ? 'animate-fever' : ''
-                } ${shaking ? 'animate-shake' : ''}`}
-              >
-                {/* Tactile Rubber-Stamp Overlay (flying or dragging) */}
-                {(flyingOut || dragIntent) && (
-                  <div
-                    className={`animate-stamp-pop rubber-stamp font-stamp absolute top-5 left-1/2 -translate-x-1/2 z-20 px-4 py-1 rounded-sm font-black text-xl tracking-[0.18em] uppercase pointer-events-none ${
-                      (flyingOut?.tone ?? dragIntent) === 'admit'
-                        ? 'border-emerald-700 text-emerald-800 bg-[#f6ecd7]/95'
-                        : (flyingOut?.tone ?? dragIntent) === 'bounce'
-                          ? 'border-[#b91c3c] text-[#9f1239] bg-[#f6ecd7]/95'
-                          : (flyingOut?.tone ?? dragIntent) === 'bribe'
-                            ? 'border-emerald-800 text-emerald-900 bg-amber-100/95'
-                            : (flyingOut?.tone ?? dragIntent) === 'busted'
-                              ? 'border-red-800 text-red-900 bg-red-100/95'
-                              : 'border-amber-700 text-amber-800 bg-amber-50/95'
-                    }`}
-                  >
-                    {flyingOut
-                      ? flyingOut.label
-                      : dragIntent === 'admit'
-                        ? 'ADMITTED'
-                        : dragIntent === 'bounce'
-                          ? 'DENIED'
-                          : '★ VIP ★'}
+              {/* Card Stack Container with Peeking Next Guest Slip Behind */}
+              <div className="relative w-full">
+                {nextGuest && (
+                  <div className="pointer-events-none absolute inset-0 translate-y-2 scale-[0.96] rounded-sm bg-[#e5d3b0] border-2 border-[#8c6623]/55 opacity-80 flex items-end justify-center pb-1.5 font-stamp text-[10px] font-bold text-[#5a424f] uppercase">
+                    NEXT IN LINE: {nextGuest.name}
                   </div>
                 )}
 
-                {/* Redditor Cameo Tag if a real subreddit member crashed the queue! */}
-                {currentGuest.redditorHandle && (
-                  <div className="mb-2 px-2.5 py-1 rounded-sm bg-[#ff4500]/12 border border-[#ff4500]/45 flex items-center justify-center gap-1.5 font-stamp text-[10px] font-black text-[#9a3412] uppercase">
-                    {currentGuest.redditorSnoovatar ? (
-                      <img
-                        src={currentGuest.redditorSnoovatar}
-                        alt=""
-                        className="w-4 h-4 rounded-full object-cover"
-                      />
-                    ) : (
-                      <span>🎭</span>
-                    )}
-                    <span>REDDITOR IN LINE · {currentGuest.redditorHandle}</span>
-                  </div>
-                )}
-
-                {/* Top row: Guest Name + Perforated Pass Ticket Stub */}
-                <div className="flex items-start justify-between gap-2 pb-2 border-b border-dashed border-[#2b1620]/25">
-                  <div className="min-w-0">
-                    <div className="font-stamp text-[10px] font-bold uppercase tracking-wider text-[#6e5260]">
-                      GUEST #{String(guestIdx + 1).padStart(2, '0')} · {currentGuest.species}
-                    </div>
-                    <div className="font-marquee text-lg font-black text-[#1a0d14] leading-tight truncate">
-                      {currentGuest.name}
-                    </div>
-                  </div>
-
-                  {/* Perforated Ticket Stub Pass Badge */}
+                {/* Bold Walkie-Talkie 4th Rule Interruption Overlay (directly over card area) */}
+                {twistBanner && (
                   <div
-                    className={`ticket-stub px-3 py-1.5 rounded-sm border text-right shadow-sm shrink-0 ${
-                      currentGuest.passTier === 'gold'
-                        ? 'bg-gradient-to-br from-amber-200 via-yellow-300 to-amber-400 border-amber-700 text-amber-950'
-                        : currentGuest.passTier === 'silver'
-                          ? 'bg-gradient-to-br from-slate-100 via-slate-200 to-slate-300 border-slate-600 text-slate-900'
-                          : 'bg-[#efe1c1] border-dashed border-stone-600 text-stone-800'
-                    }`}
+                    role="alert"
+                    aria-live="assertive"
+                    className="animate-twist-in absolute -inset-1 z-40 rounded-sm bg-[#12060d]/95 backdrop-blur-[2px] border-2 border-[#f5d88e] shadow-[0_0_40px_rgba(190,18,60,0.72),0_0_18px_rgba(212,168,83,0.45)] py-3 px-4 flex flex-col items-center justify-center text-center gap-1"
                   >
-                    <div className="font-stamp text-[8px] font-black uppercase tracking-widest opacity-80">
-                      {currentGuest.passTier} PASS
-                    </div>
-                    <div className="font-stamp text-base font-black leading-none mt-0.5">
-                      #{currentGuest.passNumber}
+                    <span className="font-stamp px-2.5 py-0.5 rounded-sm bg-[#f5d88e] text-[#1a0d14] text-[10px] font-black uppercase tracking-[0.18em] shadow">
+                      ⏸ CLOCK PAUSED
+                    </span>
+                    <div className="font-stamp text-[10px] font-black uppercase tracking-[0.15em] text-rose-300 mt-0.5">
+                      📻 OWNER ON WALKIE-TALKIE · NEW 4TH RULE ADDED!
                     </div>
                     <div
-                      className={`font-stamp text-[9px] font-black mt-0.5 ${
-                        currentGuest.passYear === 2025 ? 'text-[#b91c3c]' : 'text-emerald-900'
-                      }`}
+                      className="text-4xl leading-none my-1 drop-shadow-[0_2px_10px_rgba(245,216,142,0.45)]"
+                      aria-hidden="true"
                     >
-                      {currentGuest.passYear === 2025 ? 'EXP 2025' : 'VALID 2026'}
+                      {activeClub.twistRule.icon}
+                    </div>
+                    <div className="font-marquee text-2xl font-black text-[#fff8e7] tracking-wider leading-none drop-shadow-[0_2px_8px_rgba(190,18,60,0.6)]">
+                      {activeClub.twistRule.shortLabel}!
+                    </div>
+                    <div className="text-xs font-semibold text-[#f6ecd7]/90 max-w-[260px] leading-snug">
+                      {activeClub.twistRule.detail}
+                    </div>
+                    <div className="mt-1.5 w-40 h-1 rounded-full bg-[#360f23] overflow-hidden border border-[#d4a853]/40">
+                      <div className="h-full bg-gradient-to-r from-[#be123c] via-[#f5d88e] to-[#be123c] animate-twist-bar" />
                     </div>
                   </div>
-                </div>
-
-                {/* Character Portrait */}
-                <div className="flex justify-center my-1.5">
-                  <GuestAvatar guest={currentGuest} size={146} />
-                </div>
-
-                {/* Door Dialogue Slip */}
-                <div className="mt-1 px-3 py-2 rounded-sm bg-[#ede0c3] border-l-2 border-[#8c6623] text-center text-xs font-semibold italic text-[#36202b]">
-                  &ldquo;{currentGuest.quote}&rdquo;
-                </div>
-
-                {/* Shady Bribe Offer Button (High-risk / high-reward gamble!) */}
-                {currentGuest.bribeOffer && (
-                  <button
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => handleDecision('bribe')}
-                    className="mt-2 w-full py-2 rounded-sm font-stamp font-black text-[11px] bg-gradient-to-r from-emerald-700 via-emerald-600 to-emerald-700 hover:brightness-110 text-[#f6ecd7] border-2 border-amber-300/80 shadow cursor-pointer"
-                  >
-                    💵 TAKE BRIBE (+{currentGuest.bribeOffer} PTS · RISK INSPECTOR!)
-                  </button>
                 )}
+
+                {/* Active Swipeable Guest Dossier Card */}
+                <div
+                  onPointerDown={onCardPointerDown}
+                  onPointerMove={onCardPointerMove}
+                  onPointerUp={onCardPointerUp}
+                  onPointerCancel={onCardPointerCancel}
+                  style={{
+                    transform: flyingOut
+                      ? `translate(${flyingOut.x}px, -24px) rotate(${flyingOut.rot}deg)`
+                      : `translate(${dragOffset.x}px, ${dragOffset.y * 0.6}px) rotate(${dragOffset.x * 0.06}deg)`,
+                    opacity: flyingOut ? 0.15 : 1,
+                    transition: isDragging
+                      ? 'none'
+                      : flyingOut
+                        ? 'transform 0.14s ease-in, opacity 0.14s ease-in'
+                        : 'transform 0.18s ease-out',
+                  }}
+                  className={`paper-stock ink-frame relative z-10 w-full rounded-sm text-[#1a0d14] cursor-grab active:cursor-grabbing touch-none ${
+                    isBribeCard ? 'px-3.5 py-2.5' : 'px-4 py-3'
+                  } ${feverActive ? 'animate-fever' : ''} ${shaking ? 'animate-shake' : ''}`}
+                >
+                  {/* Tactile Rubber-Stamp Overlay (flying or dragging) */}
+                  {(flyingOut || dragIntent) && (
+                    <div
+                      className={`animate-stamp-pop rubber-stamp font-stamp absolute top-5 left-1/2 -translate-x-1/2 z-20 px-4 py-1 rounded-sm font-black text-xl tracking-[0.18em] uppercase pointer-events-none ${
+                        (flyingOut?.tone ?? dragIntent) === 'admit'
+                          ? 'border-emerald-700 text-emerald-800 bg-[#f6ecd7]/95'
+                          : (flyingOut?.tone ?? dragIntent) === 'bounce'
+                            ? 'border-[#b91c3c] text-[#9f1239] bg-[#f6ecd7]/95'
+                            : (flyingOut?.tone ?? dragIntent) === 'bribe'
+                              ? 'border-emerald-800 text-emerald-900 bg-amber-100/95'
+                              : (flyingOut?.tone ?? dragIntent) === 'busted'
+                                ? 'border-red-800 text-red-900 bg-red-100/95'
+                                : 'border-amber-700 text-amber-800 bg-amber-50/95'
+                      }`}
+                    >
+                      {flyingOut
+                        ? flyingOut.label
+                        : dragIntent === 'admit'
+                          ? 'ADMITTED'
+                          : dragIntent === 'bounce'
+                            ? 'DENIED'
+                            : '★ VIP ★'}
+                    </div>
+                  )}
+
+                  {/* Redditor Cameo Tag if a real subreddit member crashed the queue! */}
+                  {currentGuest.redditorHandle && (
+                    <div className="mb-1.5 px-2.5 py-0.5 rounded-sm bg-[#ff4500]/12 border border-[#ff4500]/45 flex items-center justify-center gap-1.5 font-stamp text-[10px] font-black text-[#9a3412] uppercase">
+                      {currentGuest.redditorSnoovatar ? (
+                        <img
+                          src={currentGuest.redditorSnoovatar}
+                          alt=""
+                          className="w-4 h-4 rounded-full object-cover"
+                        />
+                      ) : (
+                        <span>🎭</span>
+                      )}
+                      <span>REDDITOR IN LINE · {currentGuest.redditorHandle}</span>
+                    </div>
+                  )}
+
+                  {/* Top row: Guest Name + Perforated Pass Ticket Stub */}
+                  <div
+                    className={`flex items-start justify-between gap-2 border-b border-dashed border-[#2b1620]/25 ${
+                      isBribeCard ? 'pb-1.5' : 'pb-2'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-stamp text-[10px] font-bold uppercase tracking-wider text-[#6e5260]">
+                        GUEST #{String(guestIdx + 1).padStart(2, '0')} · {currentGuest.species}
+                      </div>
+                      <div className="font-marquee text-lg font-black text-[#1a0d14] leading-tight truncate">
+                        {currentGuest.name}
+                      </div>
+                    </div>
+
+                    {/* Perforated Ticket Stub Pass Badge */}
+                    <div
+                      className={`ticket-stub rounded-sm border text-right shadow-sm shrink-0 ${
+                        isBribeCard ? 'px-2.5 py-1' : 'px-3 py-1.5'
+                      } ${
+                        currentGuest.passTier === 'gold'
+                          ? 'bg-gradient-to-br from-amber-200 via-yellow-300 to-amber-400 border-amber-700 text-amber-950'
+                          : currentGuest.passTier === 'silver'
+                            ? 'bg-gradient-to-br from-slate-100 via-slate-200 to-slate-300 border-slate-600 text-slate-900'
+                            : 'bg-[#efe1c1] border-dashed border-stone-600 text-stone-800'
+                      }`}
+                    >
+                      <div className="font-stamp text-[8px] font-black uppercase tracking-widest opacity-80">
+                        {currentGuest.passTier} PASS
+                      </div>
+                      <div className="font-stamp text-base font-black leading-none mt-0.5">
+                        #{currentGuest.passNumber}
+                      </div>
+                      <div
+                        className={`font-stamp text-[9px] font-black mt-0.5 ${
+                          currentGuest.passYear === 2025 ? 'text-[#b91c3c]' : 'text-emerald-900'
+                        }`}
+                      >
+                        {currentGuest.passYear === 2025 ? 'EXP 2025' : 'VALID 2026'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Character Portrait */}
+                  <div className={`flex justify-center ${isBribeCard ? 'my-0.5' : 'my-1'}`}>
+                    <GuestAvatar guest={currentGuest} size={isBribeCard ? 88 : 112} />
+                  </div>
+
+                  {/* Door Dialogue Slip */}
+                  <div
+                    className={`mt-1 rounded-sm bg-[#ede0c3] border-l-2 border-[#8c6623] text-center font-semibold italic text-[#36202b] leading-snug ${
+                      isBribeCard ? 'px-2.5 py-1 text-[11px]' : 'px-3 py-1.5 text-xs'
+                    }`}
+                  >
+                    &ldquo;{currentGuest.quote}&rdquo;
+                  </div>
+
+                  {/* Shady Bribe Offer Strip (Compact high-risk / high-reward gamble!) */}
+                  {currentGuest.bribeOffer && (
+                    <button
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => handleDecision('bribe')}
+                      disabled={twistBanner}
+                      className="mt-1.5 w-full py-1.5 px-2.5 rounded-sm font-stamp font-black text-[11px] leading-tight bg-gradient-to-r from-emerald-700 via-emerald-600 to-emerald-700 hover:brightness-110 text-[#f6ecd7] border-2 border-amber-300/85 shadow cursor-pointer flex items-center justify-center gap-1.5"
+                    >
+                      <span>💵 TAKE BRIBE (+{currentGuest.bribeOffer})</span>
+                      <span className="text-[9px] text-amber-200 uppercase">· RISK INSPECTOR!</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Tactile Brass-Trimmed Bouncer Stampers */}
+              <div
+                className={`w-full grid grid-cols-3 gap-2 transition-opacity ${
+                  twistBanner ? 'opacity-45 pointer-events-none' : ''
+                }`}
+              >
+                <button
+                  disabled={twistBanner}
+                  onClick={() => handleDecision('bounce')}
+                  className="py-2.5 rounded-sm font-stamp font-black text-xs bg-gradient-to-b from-[#be123c] to-[#881337] hover:brightness-110 text-[#f6ecd7] border border-rose-300/40 shadow-[0_4px_0_#4c0519] active:translate-y-0.5 active:shadow-[0_1px_0_#4c0519] transition cursor-pointer flex flex-col items-center leading-tight"
+                >
+                  <span>← BOUNCE</span>
+                  <span className="text-[9px] opacity-75 font-normal mt-0.5">DENY</span>
+                </button>
+                <button
+                  disabled={twistBanner}
+                  onClick={() => handleDecision('vip')}
+                  className="py-2.5 rounded-sm font-stamp font-black text-xs bg-gradient-to-b from-[#f7e1a0] via-[#d4a853] to-[#b58732] hover:brightness-110 text-[#1a0d14] border border-amber-100/70 shadow-[0_4px_0_#66450d] active:translate-y-0.5 active:shadow-[0_1px_0_#66450d] transition cursor-pointer flex flex-col items-center leading-tight"
+                >
+                  <span>↑ VIP ★</span>
+                  <span className="text-[9px] opacity-80 font-bold mt-0.5">+2 SEC</span>
+                </button>
+                <button
+                  disabled={twistBanner}
+                  onClick={() => handleDecision('admit')}
+                  className="py-2.5 rounded-sm font-stamp font-black text-xs bg-gradient-to-b from-emerald-600 to-emerald-800 hover:brightness-110 text-[#f6ecd7] border border-emerald-300/40 shadow-[0_4px_0_#064e3b] active:translate-y-0.5 active:shadow-[0_1px_0_#064e3b] transition cursor-pointer flex flex-col items-center leading-tight"
+                >
+                  <span>ADMIT →</span>
+                  <span className="text-[9px] opacity-75 font-normal mt-0.5">ALLOW</span>
+                </button>
               </div>
             </div>
-
-            {/* Tactile Brass-Trimmed Bouncer Stampers */}
-            <div className="w-full grid grid-cols-3 gap-2">
-              <button
-                onClick={() => handleDecision('bounce')}
-                className="py-3 rounded-sm font-stamp font-black text-xs bg-gradient-to-b from-[#be123c] to-[#881337] hover:brightness-110 text-[#f6ecd7] border border-rose-300/40 shadow-[0_4px_0_#4c0519] active:translate-y-0.5 active:shadow-[0_1px_0_#4c0519] transition cursor-pointer flex flex-col items-center leading-tight"
-              >
-                <span>← BOUNCE</span>
-                <span className="text-[9px] opacity-75 font-normal mt-0.5">DENY</span>
-              </button>
-              <button
-                onClick={() => handleDecision('vip')}
-                className="py-3 rounded-sm font-stamp font-black text-xs bg-gradient-to-b from-[#f7e1a0] via-[#d4a853] to-[#b58732] hover:brightness-110 text-[#1a0d14] border border-amber-100/70 shadow-[0_4px_0_#66450d] active:translate-y-0.5 active:shadow-[0_1px_0_#66450d] transition cursor-pointer flex flex-col items-center leading-tight"
-              >
-                <span>↑ VIP ★</span>
-                <span className="text-[9px] opacity-80 font-bold mt-0.5">+2 SEC</span>
-              </button>
-              <button
-                onClick={() => handleDecision('admit')}
-                className="py-3 rounded-sm font-stamp font-black text-xs bg-gradient-to-b from-emerald-600 to-emerald-800 hover:brightness-110 text-[#f6ecd7] border border-emerald-300/40 shadow-[0_4px_0_#064e3b] active:translate-y-0.5 active:shadow-[0_1px_0_#064e3b] transition cursor-pointer flex flex-col items-center leading-tight"
-              >
-                <span>ADMIT →</span>
-                <span className="text-[9px] opacity-75 font-normal mt-0.5">ALLOW</span>
-              </button>
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* VIEW 3: SHIFT DEBRIEF & LEADERBOARD */}
         {view === 'debrief' && shiftResult && (
@@ -1380,11 +1500,81 @@ export const App = () => {
                 {shiftResult.bribesWon > 0 ? ` • 💵 ${shiftResult.bribesWon}` : ''}
                 {shiftResult.bribesBusted > 0 ? ` • 🚨 ${shiftResult.bribesBusted}` : ''}
               </div>
-              {shiftResult.stamps.length > 0 && (
-                <div className="mt-1.5 text-sm tracking-wider">
-                  {shiftResult.stamps.slice(0, 14).map((s) => STAMP_EMOJI[s]).join('')}
-                </div>
-              )}
+              {shiftResult.stamps.length > 0 && (() => {
+                const hasMiss = shiftResult.stamps.includes('miss');
+                const hasBusted = shiftResult.stamps.includes('busted');
+                const selectedEntry =
+                  selectedStampIdx !== null ? decisionLog[selectedStampIdx] : undefined;
+                const shortQuote =
+                  selectedEntry && selectedEntry.quote.length > 34
+                    ? `${selectedEntry.quote.slice(0, 33)}…`
+                    : selectedEntry?.quote;
+                return (
+                  <div className="mt-2 flex flex-col items-center gap-1">
+                    <div className="flex flex-wrap items-center justify-center gap-1">
+                      {shiftResult.stamps.map((s, idx) => {
+                        const isWrong = s === 'miss' || s === 'busted';
+                        const isSelected = selectedStampIdx === idx;
+                        const logItem = decisionLog[idx];
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() =>
+                              setSelectedStampIdx((cur) => (cur === idx ? null : idx))
+                            }
+                            aria-pressed={isSelected}
+                            aria-label={
+                              logItem
+                                ? `Guest #${idx + 1} ${logItem.guestName}: ${s}`
+                                : `Guest #${idx + 1}: ${s}`
+                            }
+                            title={
+                              logItem ? `#${idx + 1} ${logItem.guestName}` : `Guest #${idx + 1}`
+                            }
+                            className={`w-6 h-6 rounded-xs flex items-center justify-center text-xs leading-none transition cursor-pointer ${
+                              isSelected
+                                ? 'ring-2 ring-[#1a0d14] bg-amber-200/90 scale-110 shadow-sm'
+                                : isWrong
+                                  ? 'ring-1 ring-[#b91c3c]/80 bg-rose-200/75 hover:bg-rose-200'
+                                  : 'hover:bg-[#e5d3b0]/90'
+                            }`}
+                          >
+                            {STAMP_EMOJI[s]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="text-[10px] font-medium text-[#6e5260]">
+                      {hasMiss && hasBusted
+                        ? 'Tap any ❌ or 🚨 (or stamp) to see what you missed'
+                        : hasMiss
+                          ? 'Tap any ❌ (or stamp) to see what you missed'
+                          : hasBusted
+                            ? 'Tap any 🚨 (or stamp) to see what you missed'
+                            : 'Tap any stamp to inspect your calls'}
+                    </div>
+                    {selectedEntry && (
+                      <div
+                        className={`mt-0.5 w-full px-2.5 py-1.5 rounded-sm border text-[11px] leading-snug text-left ${
+                          selectedEntry.stamp === 'miss' || selectedEntry.stamp === 'busted'
+                            ? 'bg-rose-100/95 border-rose-400/90 text-rose-950'
+                            : selectedEntry.stamp === 'vip' || selectedEntry.stamp === 'bribe'
+                              ? 'bg-amber-100/95 border-amber-400/90 text-amber-950'
+                              : 'bg-emerald-50/95 border-emerald-400/80 text-emerald-950'
+                        }`}
+                      >
+                        <span className="font-black">
+                          {STAMP_EMOJI[selectedEntry.stamp]} #{selectedEntry.index + 1}{' '}
+                          {selectedEntry.guestName}
+                        </span>{' '}
+                        <span className="italic opacity-80">(&ldquo;{shortQuote}&rdquo;)</span>
+                        <span> — {formatStampCallout(selectedEntry)}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {incomingChallenge && (
@@ -1530,7 +1720,7 @@ export const App = () => {
                   >
                     {init.myCrasher
                       ? `🎭 In Line as u/${init.myCrasher.username} • Fooled ${init.myCrasher.fooledCount}/${init.myCrasher.seenCount}`
-                      : '🎭 Crash Tonight’s Line (Tricks Next Player!)'}
+                      : '🎭 Sneak In As a Guest (Trick Next Bouncer!)'}
                   </button>
 
                   <button
@@ -1630,9 +1820,9 @@ export const App = () => {
             <BrassClipboardClip />
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-base font-black">🎭 Crash Tonight&apos;s Line</h2>
+                <h2 className="text-base font-black">🎭 Sneak In As a Guest</h2>
                 <p className="text-[11px] text-[#5c4352]">
-                  The next Redditor in line will have to judge u/{init.username}!
+                  Disguise u/{init.username} — the next bouncer in line will have to judge you!
                 </p>
               </div>
               <button
@@ -1833,7 +2023,7 @@ export const App = () => {
               onClick={() => void handleCrashLine()}
               className="w-full py-2.5 rounded-xl font-black text-sm text-white bg-gradient-to-r from-[#ff4500] to-[#d97706] border-b-4 border-[#9a3412] cursor-pointer"
             >
-              {crashing ? 'Sneaking into line...' : '🎭 Join Tonight’s Queue →'}
+              {crashing ? 'Sneaking into line...' : '🎭 Sneak Into Tonight’s Queue →'}
             </button>
           </div>
         )}

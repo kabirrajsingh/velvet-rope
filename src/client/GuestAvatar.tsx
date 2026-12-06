@@ -175,7 +175,13 @@ export const GuestAvatar = ({ guest, size = 148 }: { guest: Guest; size?: number
       {/* Held item floating badge */}
       {guest.item !== 'none' && (
         <div
-          className="absolute -bottom-1 -right-1 w-12 h-12 rounded-full bg-[#fdf6e3] border-2 border-[#d4a853] shadow-lg flex items-center justify-center text-2xl"
+          className={`absolute -bottom-1 -right-1 rounded-full bg-[#fdf6e3] border-2 border-[#d4a853] shadow-lg flex items-center justify-center ${
+            size <= 96
+              ? 'w-9 h-9 text-lg'
+              : size <= 120
+                ? 'w-10 h-10 text-xl'
+                : 'w-12 h-12 text-2xl'
+          }`}
           title={`Holding ${guest.item}`}
         >
           {ITEM_EMOJI[guest.item]}
