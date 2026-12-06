@@ -23,6 +23,10 @@ export const createDailyClubPost = async (dateStr?: string) => {
 export const createCustomClubPost = async (club: CustomClubDef) => {
   const post = await reddit.submitCustomPost({
     title: `🎟️ VELVET ROPE Custom Night: "${club.clubName}" hosted by u/${club.creator}`,
+    runAs: 'USER',
+    userGeneratedContent: {
+      text: `${club.clubName} — ${club.rules.map((r) => r.shortLabel).join(' • ')}`,
+    },
     postData: {
       mode: 'custom',
       customClubId: club.id,
